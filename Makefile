@@ -86,6 +86,8 @@ ENTITLEMENTS        := $(ROOT_DIR)/Packaging/Luros.entitlements
 DAEMON_ENTITLEMENTS := $(ROOT_DIR)/Packaging/Lurosd.entitlements
 # The widget extension's (Widgets/Extension): sandboxed, the App Group alone.
 WIDGET_ENTITLEMENTS := $(ROOT_DIR)/Packaging/LurosWidgets.entitlements
+# The Share Extension has its own signature and the same sandboxed App Group.
+SHARE_ENTITLEMENTS  := $(ROOT_DIR)/Packaging/LurosShare.entitlements
 # The development templates whose product is an executable signed with its
 # own entitlements, an app or a command-line tool: both carry the app's GPU
 # list. A tweak or a preference bundle is a library and runs with the
@@ -97,7 +99,7 @@ TEMPLATE_ENTITLEMENTS := $(wildcard $(ROOT_DIR)/Extensions/Development/com.fluox
 APP_GROUP           := group.com.fluoxetine.luros
 LAUNCH_DAEMON       := $(ROOT_DIR)/Packaging/$(DAEMON_ID).plist
 # Every Swift source root, for the greps and the gates that read source.
-SOURCE_ROOTS        := $(ROOT_DIR)/Luros $(ROOT_DIR)/Lurosd $(ROOT_DIR)/Shared $(ROOT_DIR)/Widgets $(ROOT_DIR)/Workers $(ROOT_DIR)/Packages/LurosKit/Sources
+SOURCE_ROOTS        := $(ROOT_DIR)/Luros $(ROOT_DIR)/Lurosd $(ROOT_DIR)/Shared $(ROOT_DIR)/Widgets $(ROOT_DIR)/ShareExtension $(ROOT_DIR)/Workers $(ROOT_DIR)/Packages/LurosKit/Sources
 # The shared package: `make harness` runs its tests on the Mac.
 LUROSKIT           := $(ROOT_DIR)/Packages/LurosKit
 SWIFTPM_SCRATCH     ?= $(LUROSKIT)/.build
@@ -342,7 +344,7 @@ check:
 	@python3 -I -B "$(TEMPLATES_CHECK)" --no-build >/dev/null
 	@# Every console script says what a device run needs, sets up and checks.
 	@python3 -I -B "$(DEVICE_TOOL)" lint
-	@plutil -lint "$(ENTITLEMENTS)" "$(DAEMON_ENTITLEMENTS)" "$(WIDGET_ENTITLEMENTS)" "$(LAUNCH_DAEMON)" $(WORKER_ENTITLEMENTS)
+	@plutil -lint "$(ENTITLEMENTS)" "$(DAEMON_ENTITLEMENTS)" "$(WIDGET_ENTITLEMENTS)" "$(SHARE_ENTITLEMENTS)" "$(ROOT_DIR)/ShareExtension/Resources/Info.plist" "$(LAUNCH_DAEMON)" $(WORKER_ENTITLEMENTS)
 	@for entitlements in $(WORKER_ENTITLEMENTS); do \
 		! /usr/libexec/PlistBuddy -c 'Print :com.fluoxetine.luros.client' "$$entitlements" >/dev/null 2>&1 \
 			|| { echo "error: $${entitlements#$(ROOT_DIR)/} carries the client entitlement; workers reach the session host by socketpair only" >&2; exit 65; }; \
@@ -363,18 +365,29 @@ check:
 		|| { echo "error: the daemon and its sessions require a 10240 soft file-descriptor limit" >&2; exit 65; }
 	@[[ "$$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$(LAUNCH_DAEMON)")" == "@PREFIX@/usr/libexec/lurosd" ]] \
 		|| { echo "error: the launchd plist must start @PREFIX@/usr/libexec/lurosd" >&2; exit 65; }
-	@# One App Group, the same on the app and the widget extension and in the
-	@# snapshot's store; the packager reads both back out of the signed binaries.
-	@for entitlements in "$(ENTITLEMENTS)" "$(WIDGET_ENTITLEMENTS)"; do \
+	@# One App Group on the app and both sandboxed extensions; the packager
+	@# reads it back out of all three signed binaries.
+	@for entitlements in "$(ENTITLEMENTS)" "$(WIDGET_ENTITLEMENTS)" "$(SHARE_ENTITLEMENTS)"; do \
 		[[ "$$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups' "$$entitlements" 2>/dev/null | sed -n 's/^ *\(group\.[^ ]*\)$$/\1/p')" == "$(APP_GROUP)" ]] \
 			|| { echo "error: $${entitlements#$(ROOT_DIR)/} must carry exactly the App Group $(APP_GROUP)" >&2; exit 65; }; \
 	done
 	@grep -qF 'appGroup = "$(APP_GROUP)"' "$(ROOT_DIR)/Widgets/Shared/ChatWidgetSnapshot.swift" \
 		|| { echo "error: ChatWidgetStore.appGroup must be $(APP_GROUP), the App Group both targets carry" >&2; exit 65; }
-	@for key in com.fluoxetine.luros.client com.apple.private.security.no-sandbox platform-application com.apple.security.exception.mach-lookup.global-name; do \
-		! /usr/libexec/PlistBuddy -c "Print :$$key" "$(WIDGET_ENTITLEMENTS)" >/dev/null 2>&1 \
-			|| { echo "error: Packaging/LurosWidgets.entitlements carries $$key; the widget extension stays sandboxed and unprivileged" >&2; exit 65; }; \
+	@for entitlements in "$(WIDGET_ENTITLEMENTS)" "$(SHARE_ENTITLEMENTS)"; do \
+		for key in com.fluoxetine.luros.client wiki.qaq.irisin.client platform-application \
+			com.apple.private.security.no-sandbox com.apple.private.security.no-container \
+			com.apple.private.security.container-required com.apple.private.security.storage.AppBundles \
+			com.apple.private.security.storage.AppDataContainers com.apple.private.skip-library-validation \
+			com.apple.security.exception.mach-lookup.global-name com.apple.security.iokit-user-client-class; do \
+			! /usr/libexec/PlistBuddy -c "Print :$$key" "$$entitlements" >/dev/null 2>&1 \
+				|| { echo "error: $${entitlements#$(ROOT_DIR)/} carries $$key; app extensions stay sandboxed and unprivileged" >&2; exit 65; }; \
+		done; \
 	done
+	@[[ "$$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$(ROOT_DIR)/ShareExtension/Resources/Info.plist")" == com.apple.share-services ]] \
+		|| { echo "error: LurosShare must declare the Share Extension point" >&2; exit 65; }
+	@grep -qF 'LurosShare.ShareViewController' "$(ROOT_DIR)/ShareExtension/Resources/Info.plist" \
+		|| grep -qF '$$(PRODUCT_MODULE_NAME).ShareViewController' "$(ROOT_DIR)/ShareExtension/Resources/Info.plist" \
+		|| { echo "error: LurosShare must declare its principal class in Info.plist" >&2; exit 65; }
 	@test -f "$(XPC_SHIM_DIR)/module.modulemap" -a -f "$(XPC_SHIM_DIR)/shim.h" \
 		|| { echo "error: Shared/XPCShim is missing — the XPC_TYPE_* macros are read through the CAppXPC module" >&2; exit 66; }
 	@grep -qF 'SWIFT_INCLUDE_PATHS' "$(CONFIG_DIR)/Base.xcconfig" \
