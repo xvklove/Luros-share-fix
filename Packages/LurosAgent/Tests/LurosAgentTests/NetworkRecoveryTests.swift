@@ -236,6 +236,115 @@ struct NetworkRecoveryTests {
         #expect(events == ["start", "error"])
     }
 
+    // MARK: - Recovery after the provider's own retries are exhausted
+
+    @Test
+    func `automatic continuation defaults to fifteen seconds and three retries`() {
+        #expect(AgentSession.defaultNetworkRetryDelay == .seconds(15))
+        #expect(AgentSession.maximumNetworkRetries == 3)
+    }
+
+    // Each handshake failure is tried three times by NetworkRecovery before
+    // reaching the session. Keep those existing retries in the test, too.
+    @Test(.timeLimit(.minutes(1)))
+    func `an exhausted network request continues without another user message`() async throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        faux.setResponses(Array(repeating: Self.fauxFailure(NSURLErrorSecureConnectionFailed), count: 3)
+            + [.message(fauxAssistantMessage("Recovered."))])
+        let session = try await Self.session(home, faux)
+        await session.setNetworkRetryDelayForTesting(.milliseconds(20))
+        let events = try await Self.events(of: session, prompt: "Hi")
+        #expect(faux.state.callCount == 4)
+        #expect(events.contains(.messageFinished(text: "Recovered.")))
+        #expect(events.last == .finished(reason: .completed))
+        #expect(events.count(where: { if case .userMessage = $0 { true } else { false } }) == 1)
+        await session.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `three failed automatic continuations end the run and the next run gets a fresh budget`() async throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        faux.setResponses(Array(repeating: Self.fauxFailure(NSURLErrorSecureConnectionFailed), count: 12))
+        let session = try await Self.session(home, faux)
+        await session.setNetworkRetryDelayForTesting(.milliseconds(20))
+        let events = try await Self.events(of: session, prompt: "Hi")
+        #expect(faux.state.callCount == 12, "initial request plus three continuations, each with its existing handshake retries")
+        #expect(events.last == .finished(reason: .failed))
+        faux.setResponses(Array(repeating: Self.fauxFailure(NSURLErrorSecureConnectionFailed), count: 3)
+            + [.message(fauxAssistantMessage("Next run recovered."))])
+        let stream = try await session.events(afterSeq: 0)
+        try await session.prompt("Try once more")
+        var finishes = 0
+        var recovered = false
+        for await record in stream {
+            if record.event == .messageFinished(text: "Next run recovered.") { recovered = true }
+            if case .finished = record.event { finishes += 1 }
+            if finishes == 2 { break }
+        }
+        await session.waitForIdle()
+        #expect(recovered)
+        await session.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `Stop during the continuation delay starts no further request`() async throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        faux.setResponses(Array(repeating: Self.fauxFailure(NSURLErrorSecureConnectionFailed), count: 3))
+        let session = try await Self.session(home, faux)
+        let stream = try await session.events(afterSeq: 0)
+        try await session.prompt("Hi")
+        var failed = false
+        for await record in stream {
+            if case .error = record.event { failed = true }
+            if failed, record.event == .reconnecting {
+                await session.abort()
+                break
+            }
+        }
+        await session.waitForIdle()
+        #expect(faux.state.callCount == 3)
+        await session.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `a fresh reader message cancels the old continuation delay`() async throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        faux.setResponses(Array(repeating: Self.fauxFailure(NSURLErrorSecureConnectionFailed), count: 3)
+            + [.message(fauxAssistantMessage("Manual run."))])
+        let session = try await Self.session(home, faux)
+        let stream = try await session.events(afterSeq: 0)
+        try await session.prompt("Hi")
+        var failed = false
+        var sent = false
+        var recovered = false
+        var finishes = 0
+        for await record in stream {
+            if case .error = record.event { failed = true }
+            if failed, !sent, record.event == .reconnecting {
+                sent = true
+                try await session.prompt("Continue manually")
+            }
+            if record.event == .messageFinished(text: "Manual run.") { recovered = true }
+            if case .finished = record.event { finishes += 1 }
+            if finishes == 2 { break }
+        }
+        await session.waitForIdle()
+        #expect(recovered && faux.state.callCount == 4)
+        await session.close()
+    }
+
     // MARK: - In a session
 
     private static func session(

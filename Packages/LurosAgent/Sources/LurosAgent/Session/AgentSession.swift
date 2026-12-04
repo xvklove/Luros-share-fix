@@ -46,6 +46,17 @@ public actor AgentSession {
     private var acceptedPending: Set<UUID> = []
     private var lastPendingTimestamp: Int64 = 0
     private var runFailed = false
+    /// The last model failure, never a tool or persistence error.
+    private var networkFailure: ProviderFailure?
+    private var networkRetryWait: Task<Void, Error>?
+    private var networkRetrySuperseded = false
+    static let defaultNetworkRetryDelay: Duration = .seconds(15)
+    static let maximumNetworkRetries = 3
+    private var networkRetryDelay = AgentSession.defaultNetworkRetryDelay
+
+    func setNetworkRetryDelayForTesting(_ delay: Duration) {
+        networkRetryDelay = delay
+    }
     private var pendingModelObserver: (@Sendable (PendingModelChoice) async -> Void)?
 
     public func observePendingModel(_ observer: @escaping @Sendable (PendingModelChoice) async -> Void) {
@@ -908,6 +919,12 @@ public actor AgentSession {
             try workspace.resolveForWrite(path).commit(copying: file.descriptor.rawValue, exclusive: true)
             attachments.append(AgentAttachment(path: path, name: String(file.name.prefix(255)), mimeType: file.mimeType))
         }
+        // A fresh reader input supersedes an automatic continuation that has
+        // not started yet. The same run owns the waiter until it settles.
+        if sender == nil, reports == nil, runFailed {
+            networkRetrySuperseded = true
+            networkRetryWait?.cancel()
+        }
         let item = PendingMessage(id: id, text: text, attachments: attachments, sender: sender,
                                   source: source, delivery: delivery, modelChoice: modelChoice,
                                   reports: reports == nil ? nil : fresh)
@@ -995,6 +1012,8 @@ public actor AgentSession {
     /// Do not clear the pause until the old run and its preparation have
     /// finished: either can still publish a pause while unwinding a Stop.
     private func resumePending(after generation: UInt64) async throws {
+        networkRetrySuperseded = true
+        networkRetryWait?.cancel()
         if aborted || runEnding || runFailed {
             await runTask?.value
             await compaction?.value
@@ -1266,11 +1285,13 @@ public actor AgentSession {
                             await self?.runEnded()
                             return
                         }
+                        await self?.prepareNetworkRecovery()
                         try await agent.prompt(opening, images: images)
                     } catch {
                         await self?.recoverPendingHandoff(item.id)
                         await self?.recordRunError(error)
                     }
+                    await self?.resumeAfterNetworkFailure()
                     await self?.runEnded()
                 }
             }
@@ -1554,6 +1575,7 @@ public actor AgentSession {
         aborted = true
         stopGeneration &+= 1
         titleTask?.cancel()
+        networkRetryWait?.cancel()
         // Cancel before the first suspension; neither queue may sneak into
         // the next model step while dropped-message events are written.
         agent.abort()
@@ -1722,6 +1744,7 @@ public actor AgentSession {
                     cacheWrite: usage.cacheWrite,
                 ))
             }
+            networkFailure = assistant.stopReason == .error ? assistant.providerFailure : nil
             if assistant.stopReason == .error {
                 runFailed = true
                 journal.replyFailed(assistant)
@@ -2017,6 +2040,7 @@ public actor AgentSession {
     }
 
     private func recordRunError(_ error: Error) async {
+        networkFailure = nil
         runFailed = true
         if aborted {
             return
@@ -2026,6 +2050,54 @@ public actor AgentSession {
             message: ErrorDescription.localized(error.localizedDescription),
             reason: FailureReason.of(error, hasRoute: hasRoute),
         ))
+    }
+
+    /// Each explicit run owns its recovery budget; no detached timer may
+    /// outlive that run or race a new prompt.
+    private func prepareNetworkRecovery() {
+        networkRetrySuperseded = false
+        networkRetryWait?.cancel()
+        networkRetryWait = nil
+        networkFailure = nil
+    }
+
+    private func resumeAfterNetworkFailure() async {
+        defer {
+            networkRetryWait?.cancel()
+            networkRetryWait = nil
+            networkFailure = nil
+        }
+        for attempt in 1 ... Self.maximumNetworkRetries {
+            guard !aborted, !Task.isCancelled, !pendingBlocked, !networkRetrySuperseded,
+                  case let .assistant(last)? = agent.state.messages.last,
+                  last.stopReason == .error,
+                  let failure = networkFailure,
+                  NetworkRecovery.isLostConnection(failure) || NetworkRecovery.isFailedHandshake(failure)
+            else { return }
+            let generation = stopGeneration
+            let delay = networkRetryDelay
+            let wait = Task<Void, Error> { try await Task.sleep(for: delay) }
+            networkRetryWait = wait
+            let milliseconds = delay.components.seconds * 1000
+                + delay.components.attoseconds / 1_000_000_000_000_000
+            journal.retrying(attempt: attempt, delayMs: UInt64(max(0, milliseconds)), reason: failure.message)
+            await record(.reconnecting)
+            do { try await wait.value } catch { return }
+            // A fresh input or Stop may arrive while the journal is written,
+            // or after the sleep finishes but before this actor resumes.
+            guard !wait.isCancelled, !Task.isCancelled, !aborted,
+                  generation == stopGeneration, !pendingBlocked, !networkRetrySuperseded else { return }
+            networkRetryWait = nil
+            networkFailure = nil
+            runFailed = false
+            do {
+                // Reuse the agent's history, including settled tool results;
+                // never prompt the same user message a second time.
+                try await agent.continue()
+            } catch {
+                await recordRunError(error)
+            }
+        }
     }
 
     /// Whether the device has a route to the network now, which tells a
@@ -2139,10 +2211,12 @@ public actor AgentSession {
                 return
             }
             do {
+                await self?.prepareNetworkRecovery()
                 try await agent.continue()
             } catch {
                 await self?.recordRunError(error)
             }
+            await self?.resumeAfterNetworkFailure()
             await self?.runEnded(carrying: ids)
         }
     }

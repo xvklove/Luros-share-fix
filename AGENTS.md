@@ -1615,6 +1615,29 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   its message has settled. The wait for a route is said at once
   (`waitingForNetwork`), so the reader is told the device is offline the
   moment the first request fails, not after the retries run out.
+  After those request-level retries return a final retryable connection
+  failure, `AgentSession.resumeAfterNetworkFailure` retains the same run
+  slot and waits 15 seconds before calling the existing `agent.continue()`;
+  at most three automatic continuations belong to one explicit run. It
+  never prompts the original user input again. Only a failed assistant
+  message classified by `NetworkRecovery.isLostConnection` or
+  `isFailedHandshake` qualifies; tool, persistence, authentication, quota,
+  certificate and other non-network errors do not schedule a continuation.
+  Stop/close cancel the waiter through the existing abort path. Fresh
+  reader input and manual pending-queue resume supersede it, including the
+  race before the waiter is registered. The next explicit run starts with
+  a fresh budget; completed recovery clears the old failure and waiter.
+  Existing provider-level retries still apply within each continuation,
+  so three continuations are not a cap of three HTTP requests.
+  `NetworkRecoveryTests` adds budget/default, successful continuation,
+  input deduplication, Stop, manual-input and next-run-reset cases. Run
+  `swift test --package-path Packages/LurosAgent --filter NetworkRecoveryTests`
+  and `make check` on the supported Xcode host. The on-device workspace
+  entry is `Scripts/apelin-build.sh`, invoked by `apelin_project_build`;
+  it requires make, Xcode/xcrun, Swift, Python and Perl and does not produce
+  a fallback package when any is absent. The current device lacks those
+  tools; only `bash Scripts/check-checklist.sh` has run successfully for
+  this change. Compilation and the new behavioral tests remain pending.
   A failure says why where the agent can tell (owner, 2026-11-14;
   `FailureReason`, the reasons of LurosProtocol's `AgentFailure.swift`): kwwk's own
   reading of it (`ProviderFailure.category`) and whether there is a route
