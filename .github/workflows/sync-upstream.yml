@@ -1,0 +1,257 @@
+# Keeps this fork in step with upstream 1103945342/Luros, without losing the
+# patches that live only here.
+#
+# Every six hours this fetches upstream's `main` and merges it into this
+# repository's `main`. The merge is a real merge commit, so the patches below
+# keep their own commits and their semantics; nothing is resolved by taking one
+# side whole.
+#
+# Patches this workflow protects. It never resolves a conflict in them by
+# choosing upstream's side; a conflict there stops the run instead, so a person
+# decides:
+#   - Packages/LurosKit/Sources/LurosCore/PackageFileName.swift, and the calls
+#     to it in Packager.swift, ExternalBuild.swift, ChannelHostBackend.swift and
+#     DistributionPackages.swift: a built package is named
+#     `<Package>-<Version>-<flavor>-arm64e.deb`. The `arm64e` is the name alone;
+#     the package's `Architecture` stays `iphoneos-arm64` for rootless and
+#     `iphoneos-arm64e` for roothide.
+#   - Packages/LurosAgent/Sources/LurosAgent/Session/NetworkRecovery.swift
+#     (`namesLostConnection`) and AgentSession.swift (`discardFailedAttempt`,
+#     `defaultNetworkRetryDelay` 15 s, `maximumNetworkRetries` 3): a bare
+#     "the network connection was lost" sentence is continued automatically,
+#     three times, fifteen seconds apart.
+#
+# Pushing. The token is this repository's own `GITHUB_TOKEN`, so it can push to
+# this repository and nowhere else. When this repository is the fork that
+# should receive the sync, the push is the whole job. When it is not — when the
+# token cannot write, or the branch is protected — the run still leaves the
+# merge on a branch and opens (or updates) a pull request against `main` with
+# that merge, so a repository that can take it does so from the PR. When even
+# that is refused the run fails with the reason in the log and an annotation.
+#
+# A push made here needs `permissions: contents: write` below and a repository
+# setting that lets Actions create pull requests (`Settings ▸ Actions ▸ General
+# ▸ Workflow permissions`), which is on by default.
+name: Sync upstream
+
+on:
+  schedule:
+    # GitHub's cron runs in UTC: every six hours, at :17 so the run is not
+    # queued behind the top-of-the-hour crowd.
+    - cron: "17 */6 * * *"
+  # The first run, and any change to this file, without waiting six hours.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/sync-upstream.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPOSITORY: 1103945342/Luros
+  UPSTREAM_BRANCH: main
+  # The files above, one per line. A conflict in any of them stops the run.
+  PROTECTED: |
+    Packages/LurosKit/Sources/LurosCore/PackageFileName.swift
+    Packages/LurosKit/Sources/LurosBuild/Packaging/Packager.swift
+    Packages/LurosKit/Sources/LurosBuild/Pipeline/ExternalBuild.swift
+    Packages/LurosAgent/Sources/LurosAgentWorker/ChannelHostBackend.swift
+    Luros/Interface/Projects/Distribution/DistributionPackages.swift
+    Packages/LurosAgent/Sources/LurosAgent/Session/NetworkRecovery.swift
+    Packages/LurosAgent/Sources/LurosAgent/Session/AgentSession.swift
+
+jobs:
+  sync:
+    name: Merge upstream into main
+    # Committing needs a branch to commit to; a run started on a tag has none.
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v4
+        with:
+          # A merge needs the branch's own history, not a detached single
+          # commit, and its push needs a token that can write.
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Merge upstream's main
+        id: merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          upstream="https://github.com/${UPSTREAM_REPOSITORY}.git"
+          git remote add upstream "$upstream" 2>/dev/null || git remote set-url upstream "$upstream"
+          git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
+
+          ahead="$(git rev-list --count "HEAD..upstream/${UPSTREAM_BRANCH}")"
+          echo "upstream_commits=${ahead}" >> "$GITHUB_OUTPUT"
+          if [[ "$ahead" == "0" ]]; then
+            echo "nothing to merge: main already holds upstream's ${UPSTREAM_BRANCH}"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # A merge commit even when a fast-forward would do: the patches keep
+          # their own commits instead of being replayed on top of upstream's.
+          if git merge --no-ff --no-edit -m "Merge upstream ${UPSTREAM_REPOSITORY} ${UPSTREAM_BRANCH}" \
+               "upstream/${UPSTREAM_BRANCH}"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Conflict. The files the patches live in are never resolved here.
+          conflicts="$(git diff --name-only --diff-filter=U)"
+          if [[ -z "$conflicts" ]]; then
+            # A merge that stopped without a conflicted path is not one this
+            # workflow can finish (unrelated histories, a dirty tree).
+            git merge --abort 2>/dev/null || true
+            echo "::error title=The merge could not be made::git merge stopped with no conflicted path."
+            exit 1
+          fi
+          echo "::warning title=Upstream conflict::${conflicts//$'\n'/ }"
+          protected_hit=""
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            if grep -qxF "$file" <<< "$PROTECTED"; then
+              protected_hit="$file"
+              break
+            fi
+          done <<< "$conflicts"
+          if [[ -n "$protected_hit" ]]; then
+            git merge --abort
+            echo "::error title=A patch conflicts with upstream::${conflicts//$'\n'/ } — resolve by hand, keeping the patches."
+            exit 1
+          fi
+
+          # A generated file is upstream's when the two sides disagree: the
+          # newer catalog is the one worth keeping, and it is regenerated by
+          # model-catalog.yml anyway.
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              Luros/Resources/models.dev.json)
+                git checkout --theirs -- "$file"
+                git add -- "$file"
+                ;;
+              *)
+                git merge --abort
+                echo "::error title=Upstream conflict::${file} — resolve by hand."
+                exit 1
+                ;;
+            esac
+          done <<< "$conflicts"
+
+          git commit --no-edit -m "Merge upstream ${UPSTREAM_REPOSITORY} ${UPSTREAM_BRANCH}"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push the merge to main
+        id: push
+        if: steps.merge.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git push origin "HEAD:${GITHUB_REF_NAME}" 2>push.log; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "merged into ${GITHUB_REF_NAME} at $(git rev-parse --short HEAD)"
+            exit 0
+          fi
+          # Not a failure yet: the PR below is how a repository whose token
+          # cannot write, or whose main is protected, still takes the merge.
+          echo "::warning title=Cannot push to ${GITHUB_REF_NAME}::$(tail -n 3 push.log | tr '\n' ' ')"
+          echo "pushed=false" >> "$GITHUB_OUTPUT"
+
+      - name: Leave the merge on a branch for a pull request
+        id: branch
+        if: steps.merge.outputs.changed == 'true' && steps.push.outputs.pushed == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="sync/upstream-$(git rev-parse --short HEAD)"
+          git push origin "HEAD:refs/heads/${branch}"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+          echo "The merge is on ${branch}; the pull request below carries it."
+
+      - name: Open or update the pull request
+        if: steps.merge.outputs.changed == 'true' && steps.push.outputs.pushed == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="${{ steps.branch.outputs.branch }}"
+          head_sha="$(git rev-parse --short HEAD)"
+          title="Sync upstream ${UPSTREAM_REPOSITORY} ${UPSTREAM_BRANCH}"
+          body="$(
+            echo "Merges \`${UPSTREAM_REPOSITORY}@${UPSTREAM_BRANCH}\` into \`${GITHUB_REF_NAME}\`."
+            echo
+            echo "Made by \`.github/workflows/sync-upstream.yml\` because this repository's"
+            echo "\`GITHUB_TOKEN\` could not push to \`${GITHUB_REF_NAME}\` directly."
+            echo "The merge commit is \`${head_sha}\` on \`${branch}\`."
+            echo
+            echo "The patches this repository carries are in the merge untouched:"
+            echo "\`PackageFileName\` naming and the network continuation in"
+            echo "\`NetworkRecovery\`/\`AgentSession\`. Check them before merging."
+          )"
+          open="$(gh pr list --state open --head "$branch" --json number --jq '.[0].number // empty')"
+          if [[ -n "$open" ]]; then
+            gh pr edit "$open" --body "$body"
+          else
+            gh pr create --base "$GITHUB_REF_NAME" --head "$branch" \
+              --title "$title" --body "$body"
+          fi
+
+      - name: Say what stopped it
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          # The annotation above already carries the reason; an issue is a
+          # second copy of it, and one that cannot be filed is not a failure.
+          set +e
+          title="Upstream sync did not finish"
+          {
+            echo "Merging \`${UPSTREAM_REPOSITORY}@${UPSTREAM_BRANCH}\` into \`${GITHUB_REF_NAME}\`"
+            echo "stopped. Nothing was pushed: \`${GITHUB_REF_NAME}\` is as it was."
+            echo
+            echo "A conflict in a file this fork patches, or a refusal to push, needs a person."
+            echo
+            echo "Run: ${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}"
+          } > report.md
+          open="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [[ -n "$open" ]]; then
+            gh issue edit "$open" --body-file report.md
+          else
+            gh issue create --title "$title" --body-file report.md
+          fi
+
+      - name: Close the report once a sync lands
+        if: success() && steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          # A run that cannot tidy this up has still done its work.
+          set +e
+          title="Upstream sync did not finish"
+          open="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [[ -n "$open" ]]; then
+            gh issue close "$open" --comment "An upstream sync landed."
+          fi
+          exit 0
