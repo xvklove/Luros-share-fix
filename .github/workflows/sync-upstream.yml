@@ -122,15 +122,32 @@ jobs:
               echo "::error title=A patch conflicts with upstream::${conflicts//$'\n'/ } — resolve by hand, keeping the patches."
               exit 1
             fi
-            # A generated file is upstream's when the two sides disagree: the
-            # newer catalog is the one worth keeping, and model-catalog.yml
-            # regenerates it daily anyway.
+            # The catalog is generated, so a conflict in it is not a decision
+            # for a person: the side with the later `generatedAt` is the newer
+            # one. Upstream is not always that side — model-catalog.yml commits
+            # here daily too, and always taking upstream's copy would move the
+            # catalog backwards.
+            keep_newer_catalog() {
+              local file="$1" ours theirs
+              ours="$(git show ":2:${file}" | grep -o '"generatedAt":"[^"]*"' | head -1)"
+              theirs="$(git show ":3:${file}" | grep -o '"generatedAt":"[^"]*"' | head -1)"
+              # ISO 8601 in UTC sorts as text, which is why the comparison is a
+              # string one; a side that names no time loses.
+              if [[ -n "$ours" && ( -z "$theirs" || "$ours" > "$theirs" ) ]]; then
+                git checkout --ours -- "$file"
+                echo "kept this branch's catalog (${ours}) over upstream's (${theirs:-none})"
+              else
+                git checkout --theirs -- "$file"
+                echo "took upstream's catalog (${theirs:-none}) over this branch's (${ours:-none})"
+              fi
+              git add -- "$file"
+            }
+
             while IFS= read -r file; do
               [[ -z "$file" ]] && continue
               case "$file" in
                 Luros/Resources/models.dev.json)
-                  git checkout --theirs -- "$file"
-                  git add -- "$file"
+                  keep_newer_catalog "$file"
                   ;;
                 *)
                   git merge --abort
@@ -196,7 +213,15 @@ jobs:
               # The only conflict a late push can bring is the catalog that
               # model-catalog.yml rewrites; anything else is left for a person.
               if [[ "$(git diff --name-only --diff-filter=U)" == "Luros/Resources/models.dev.json" ]]; then
-                git checkout --theirs -- Luros/Resources/models.dev.json
+                # Same rule as the merge step's, written out because a step is
+                # its own shell: the later `generatedAt` wins.
+                ours="$(git show ":2:Luros/Resources/models.dev.json" | grep -o '"generatedAt":"[^"]*"' | head -1)"
+                theirs="$(git show ":3:Luros/Resources/models.dev.json" | grep -o '"generatedAt":"[^"]*"' | head -1)"
+                if [[ -n "$ours" && ( -z "$theirs" || "$ours" > "$theirs" ) ]]; then
+                  git checkout --ours -- Luros/Resources/models.dev.json
+                else
+                  git checkout --theirs -- Luros/Resources/models.dev.json
+                fi
                 git add -- Luros/Resources/models.dev.json
                 git commit --no-edit
               else
