@@ -185,7 +185,7 @@ private final class ShareReceiver {
             reply.set(error)
             semaphore.signal()
         }
-        let loaded: Progress
+        let loaded: Progress?
         if provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
             let type = provider.registeredTypeIdentifiers.first {
                 UTType($0)?.conforms(to: .data) == true && $0 != UTType.url.identifier && $0 != UTType.fileURL.identifier && $0 != UTType.plainText.identifier
@@ -215,10 +215,10 @@ private final class ShareReceiver {
         progress = loaded
         let shouldCancel = cancelled
         state.unlock()
-        if shouldCancel { loaded.cancel() }
+        if shouldCancel { loaded?.cancel() }
         while semaphore.wait(timeout: .now() + 0.1) != .success {
             do { try check() } catch {
-                loaded.cancel()
+                loaded?.cancel()
                 throw error
             }
         }
@@ -229,13 +229,13 @@ private final class ShareReceiver {
         if let error = reply.error() { throw error }
     }
 
-    private func loadText(_ provider: NSItemProvider, into item: URL, finish: @escaping (Error?) -> Void) -> Progress {
+    private func loadText(_ provider: NSItemProvider, into item: URL, finish: @escaping (Error?) -> Void) -> Progress? {
         let type = provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) ? UTType.url.identifier : UTType.plainText.identifier
         guard provider.hasItemConformingToTypeIdentifier(type) else {
             finish(ShareFailure.unsupported)
-            return Progress(totalUnitCount: 0)
+            return nil
         }
-        return provider.loadItem(forTypeIdentifier: type, options: nil) { [self] value, error in
+        provider.loadItem(forTypeIdentifier: type, options: nil) { [self] value, error in
             storage.lock()
             defer { storage.unlock() }
             do {
@@ -264,6 +264,10 @@ private final class ShareReceiver {
                 finish(nil)
             } catch { finish(error) }
         }
+        // This SDK's loadItem(forTypeIdentifier:options:completionHandler:)
+        // returns Void, so the caller has no Progress to cancel. Cancellation
+        // is still checked inside the completion callback and in the wait loop.
+        return Progress(totalUnitCount: 0)
     }
 
     private func copy(_ source: URL, to destination: URL) throws {
