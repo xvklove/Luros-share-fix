@@ -29,6 +29,10 @@
 # that merge, so a repository that can take it does so from the PR. When even
 # that is refused the run fails with the reason in the log and an annotation.
 #
+# `model-catalog.yml` commits to the same branch every day, so a push is tried
+# again against whatever landed meanwhile instead of being lost to a
+# non-fast-forward.
+#
 # A push made here needs `permissions: contents: write` below and a repository
 # setting that lets Actions create pull requests (`Settings ▸ Actions ▸ General
 # ▸ Workflow permissions`), which is on by default.
@@ -92,6 +96,52 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          # Finishes a merge that stopped on a conflict, or aborts and fails the
+          # run. Shared by the first merge and the retries after a lost push.
+          resolve() {
+            local conflicts protected_hit
+            conflicts="$(git diff --name-only --diff-filter=U)"
+            if [[ -z "$conflicts" ]]; then
+              # A merge that stopped without a conflicted path is not one this
+              # workflow can finish (unrelated histories, a dirty tree).
+              git merge --abort 2>/dev/null || true
+              echo "::error title=The merge could not be made::git merge stopped with no conflicted path."
+              exit 1
+            fi
+            echo "::warning title=Upstream conflict::${conflicts//$'\n'/ }"
+            protected_hit=""
+            while IFS= read -r file; do
+              [[ -z "$file" ]] && continue
+              if grep -qxF "$file" <<< "$PROTECTED"; then
+                protected_hit="$file"
+                break
+              fi
+            done <<< "$conflicts"
+            if [[ -n "$protected_hit" ]]; then
+              git merge --abort
+              echo "::error title=A patch conflicts with upstream::${conflicts//$'\n'/ } — resolve by hand, keeping the patches."
+              exit 1
+            fi
+            # A generated file is upstream's when the two sides disagree: the
+            # newer catalog is the one worth keeping, and model-catalog.yml
+            # regenerates it daily anyway.
+            while IFS= read -r file; do
+              [[ -z "$file" ]] && continue
+              case "$file" in
+                Luros/Resources/models.dev.json)
+                  git checkout --theirs -- "$file"
+                  git add -- "$file"
+                  ;;
+                *)
+                  git merge --abort
+                  echo "::error title=Upstream conflict::${file} — resolve by hand."
+                  exit 1
+                  ;;
+              esac
+            done <<< "$conflicts"
+            git commit --no-edit -m "Merge upstream ${UPSTREAM_REPOSITORY} ${UPSTREAM_BRANCH}"
+          }
+
           upstream="https://github.com/${UPSTREAM_REPOSITORY}.git"
           git remote add upstream "$upstream" 2>/dev/null || git remote set-url upstream "$upstream"
           git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
@@ -99,62 +149,24 @@ jobs:
           ahead="$(git rev-list --count "HEAD..upstream/${UPSTREAM_BRANCH}")"
           echo "upstream_commits=${ahead}" >> "$GITHUB_OUTPUT"
           if [[ "$ahead" == "0" ]]; then
-            echo "nothing to merge: main already holds upstream's ${UPSTREAM_BRANCH}"
+            echo "nothing to merge: ${GITHUB_REF_NAME} already holds upstream's ${UPSTREAM_BRANCH}"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
+          before="$(git rev-parse HEAD)"
           # A merge commit even when a fast-forward would do: the patches keep
           # their own commits instead of being replayed on top of upstream's.
-          if git merge --no-ff --no-edit -m "Merge upstream ${UPSTREAM_REPOSITORY} ${UPSTREAM_BRANCH}" \
-               "upstream/${UPSTREAM_BRANCH}"; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+          if ! git merge --no-ff --no-edit -m "Merge upstream ${UPSTREAM_REPOSITORY} ${UPSTREAM_BRANCH}" \
+                 "upstream/${UPSTREAM_BRANCH}"; then
+            resolve
+          fi
+
+          if [[ "$(git rev-parse HEAD)" == "$before" ]]; then
+            echo "upstream's ${UPSTREAM_BRANCH} holds nothing ${GITHUB_REF_NAME} lacks"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
-          # Conflict. The files the patches live in are never resolved here.
-          conflicts="$(git diff --name-only --diff-filter=U)"
-          if [[ -z "$conflicts" ]]; then
-            # A merge that stopped without a conflicted path is not one this
-            # workflow can finish (unrelated histories, a dirty tree).
-            git merge --abort 2>/dev/null || true
-            echo "::error title=The merge could not be made::git merge stopped with no conflicted path."
-            exit 1
-          fi
-          echo "::warning title=Upstream conflict::${conflicts//$'\n'/ }"
-          protected_hit=""
-          while IFS= read -r file; do
-            [[ -z "$file" ]] && continue
-            if grep -qxF "$file" <<< "$PROTECTED"; then
-              protected_hit="$file"
-              break
-            fi
-          done <<< "$conflicts"
-          if [[ -n "$protected_hit" ]]; then
-            git merge --abort
-            echo "::error title=A patch conflicts with upstream::${conflicts//$'\n'/ } — resolve by hand, keeping the patches."
-            exit 1
-          fi
-
-          # A generated file is upstream's when the two sides disagree: the
-          # newer catalog is the one worth keeping, and it is regenerated by
-          # model-catalog.yml anyway.
-          while IFS= read -r file; do
-            [[ -z "$file" ]] && continue
-            case "$file" in
-              Luros/Resources/models.dev.json)
-                git checkout --theirs -- "$file"
-                git add -- "$file"
-                ;;
-              *)
-                git merge --abort
-                echo "::error title=Upstream conflict::${file} — resolve by hand."
-                exit 1
-                ;;
-            esac
-          done <<< "$conflicts"
-
-          git commit --no-edit -m "Merge upstream ${UPSTREAM_REPOSITORY} ${UPSTREAM_BRANCH}"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Push the merge to main
@@ -163,13 +175,40 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if git push origin "HEAD:${GITHUB_REF_NAME}" 2>push.log; then
-            echo "pushed=true" >> "$GITHUB_OUTPUT"
-            echo "merged into ${GITHUB_REF_NAME} at $(git rev-parse --short HEAD)"
-            exit 0
-          fi
-          # Not a failure yet: the PR below is how a repository whose token
-          # cannot write, or whose main is protected, still takes the merge.
+          # model-catalog.yml commits to this branch on its own schedule, so a
+          # push that loses a race is merged with what landed and tried again
+          # rather than reported as a refusal.
+          for attempt in 1 2 3; do
+            if git push origin "HEAD:${GITHUB_REF_NAME}" 2>push.log; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              echo "merged into ${GITHUB_REF_NAME} at $(git rev-parse --short HEAD) (attempt ${attempt})"
+              exit 0
+            fi
+            if ! grep -qiE 'non-fast-forward|fetch first|rejected' push.log; then
+              # A refusal that is not a race — no write permission, a protected
+              # branch — is the PR path's, below.
+              break
+            fi
+            echo "another commit landed on ${GITHUB_REF_NAME}; merging it and trying again"
+            git fetch --no-tags origin "${GITHUB_REF_NAME}"
+            if ! git merge --no-ff --no-edit -m "Merge origin/${GITHUB_REF_NAME}" \
+                   "origin/${GITHUB_REF_NAME}"; then
+              # The only conflict a late push can bring is the catalog that
+              # model-catalog.yml rewrites; anything else is left for a person.
+              if [[ "$(git diff --name-only --diff-filter=U)" == "Luros/Resources/models.dev.json" ]]; then
+                git checkout --theirs -- Luros/Resources/models.dev.json
+                git add -- Luros/Resources/models.dev.json
+                git commit --no-edit
+              else
+                git merge --abort
+                echo "::error title=Could not merge what landed meanwhile::$(git diff --name-only --diff-filter=U | tr '\n' ' ')"
+                exit 1
+              fi
+            fi
+          done
+          # Not a failure yet: the branch and PR below are how a repository
+          # whose token cannot write, or whose main is protected, still takes
+          # the merge.
           echo "::warning title=Cannot push to ${GITHUB_REF_NAME}::$(tail -n 3 push.log | tr '\n' ' ')"
           echo "pushed=false" >> "$GITHUB_OUTPUT"
 
@@ -185,6 +224,7 @@ jobs:
           echo "The merge is on ${branch}; the pull request below carries it."
 
       - name: Open or update the pull request
+        id: pr
         if: steps.merge.outputs.changed == 'true' && steps.push.outputs.pushed == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -194,6 +234,13 @@ jobs:
           set -euo pipefail
           branch="${{ steps.branch.outputs.branch }}"
           head_sha="$(git rev-parse --short HEAD)"
+          # A pull request needs a commit the base does not have. Without one
+          # GitHub refuses it, so the run says so instead of failing on that.
+          if [[ -z "$(git rev-list --count "origin/${GITHUB_REF_NAME}..HEAD")" ]] \
+             || [[ "$(git rev-list --count "origin/${GITHUB_REF_NAME}..HEAD")" == "0" ]]; then
+            echo "::warning title=Nothing to propose::${branch} holds no commit ${GITHUB_REF_NAME} lacks."
+            exit 0
+          fi
           title="Sync upstream ${UPSTREAM_REPOSITORY} ${UPSTREAM_BRANCH}"
           body="$(
             echo "Merges \`${UPSTREAM_REPOSITORY}@${UPSTREAM_BRANCH}\` into \`${GITHUB_REF_NAME}\`."
@@ -206,11 +253,11 @@ jobs:
             echo "\`PackageFileName\` naming and the network continuation in"
             echo "\`NetworkRecovery\`/\`AgentSession\`. Check them before merging."
           )"
-          open="$(gh pr list --state open --head "$branch" --json number --jq '.[0].number // empty')"
+          open="$(gh pr list --repo "$GH_REPO" --state open --head "$branch" --json number --jq '.[0].number // empty')"
           if [[ -n "$open" ]]; then
-            gh pr edit "$open" --body "$body"
+            gh pr edit "$open" --repo "$GH_REPO" --body "$body"
           else
-            gh pr create --base "$GITHUB_REF_NAME" --head "$branch" \
+            gh pr create --repo "$GH_REPO" --base "$GITHUB_REF_NAME" --head "$branch" \
               --title "$title" --body "$body"
           fi
 
@@ -233,11 +280,11 @@ jobs:
             echo
             echo "Run: ${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}"
           } > report.md
-          open="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          open="$(gh issue list --repo "$GH_REPO" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
           if [[ -n "$open" ]]; then
-            gh issue edit "$open" --body-file report.md
+            gh issue edit "$open" --repo "$GH_REPO" --body-file report.md
           else
-            gh issue create --title "$title" --body-file report.md
+            gh issue create --repo "$GH_REPO" --title "$title" --body-file report.md
           fi
 
       - name: Close the report once a sync lands
@@ -250,8 +297,8 @@ jobs:
           # A run that cannot tidy this up has still done its work.
           set +e
           title="Upstream sync did not finish"
-          open="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          open="$(gh issue list --repo "$GH_REPO" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
           if [[ -n "$open" ]]; then
-            gh issue close "$open" --comment "An upstream sync landed."
+            gh issue close "$open" --repo "$GH_REPO" --comment "An upstream sync landed."
           fi
           exit 0
