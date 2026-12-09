@@ -129,7 +129,7 @@ struct ChannelHostBackendTests {
         #expect(start.bootstrap == .roothide)
         #expect(response.succeeded)
         #expect(response.buildID == "build-task")
-        #expect(response.artifacts == [LurosAgent.BuildArtifact(id: "art-1", kind: .package, name: "wiki.qaq.hello_0.0.1.deb", digest: "sha256:ab")])
+        #expect(response.artifacts == [LurosAgent.BuildArtifact(id: "art-1", kind: .package, name: "wiki.qaq.hello-0.0.1.deb", digest: "sha256:ab")])
         #expect(response.diagnostics.first?.severity == .warning)
         #expect(response.diagnostics.first?.line == 3)
         #expect(response.logExcerpt.contains("clang Tweak.m"))
@@ -815,12 +815,12 @@ struct ChannelHostBackendTests {
             ("artifact", LurosCore.JSONValue(encoding: LurosProtocol.BuildArtifact(
                 artifactID: "art-1", digest: "sha256:ab", packageID: "wiki.qaq.hello", version: "0.0.1",
                 buildID: "B-7", bootstrap: "rootless", packagingDigest: "sha256:cd",
-                path: "/var/mobile/Documents/com.fluoxetine.luros/Builds/p/B-7/wiki.qaq.hello_0.0.1_iphoneos-arm64.deb", projectID: "p",
+                path: "/var/mobile/Documents/com.fluoxetine.luros/Builds/p/B-7/wiki.qaq.hello-0.0.1-rootless-arm64e.deb", projectID: "p",
             ))),
             stateEvent(.succeeded),
         ]))
         let response = try await fixture.backend.build(BuildRequest(context: fixture.context(), configuration: .debug, buildDescriptionDigest: "d"))
         #expect(response.buildID == "B-7")
-        #expect(response.artifacts.first?.name == "wiki.qaq.hello_0.0.1_iphoneos-arm64.deb")
+        #expect(response.artifacts.first?.name == "wiki.qaq.hello-0.0.1-rootless-arm64e.deb")
     }
 }

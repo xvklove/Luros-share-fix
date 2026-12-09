@@ -410,14 +410,12 @@ public struct DistributionService: Sendable {
 
     /// `<Package>_<Version>_<Architecture>.deb`, the epoch's colon spelled
     /// `%3a` as dpkg-name does; refused when a field holds anything a
-    /// Debian field of that kind cannot.
+    /// Debian field of that kind cannot. The rule is `PackageFileName`'s, the
+    /// one the packager, a workspace's build and the share sheet use.
     static func packageFileName(package: String, version: String, architecture: String) throws -> String {
-        let name = "\(package)_\(version.replacingOccurrences(of: ":", with: "%3a"))_\(architecture).deb"
-        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.+-~_%")
-        guard !package.isEmpty, !version.isEmpty, !architecture.isEmpty,
-              !name.hasPrefix("."), name.count <= 255,
-              name.dropLast(4).allSatisfy(allowed.contains)
-        else { throw LurosError(.badRequest, "\(package) \(version) cannot be named as a package file.") }
+        guard let name = PackageFileName.legacy(package: package, version: version, architecture: architecture) else {
+            throw LurosError(.badRequest, "\(package) \(version) cannot be named as a package file.")
+        }
         return name
     }
 }

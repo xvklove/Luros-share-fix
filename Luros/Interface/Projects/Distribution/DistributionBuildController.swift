@@ -481,6 +481,7 @@ final class DistributionBuildController: TableController {
             packageID: artifact.packageID,
             version: artifact.version,
             bootstrap: target,
+            isIPA: artifact.isIPA,
         )
     }
 

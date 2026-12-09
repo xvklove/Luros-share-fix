@@ -9,10 +9,14 @@ Verifying (a workspace: Preparing, Running Build Script and Verifying); its
 stays open with its outcome, and Retry starts a new build for the same
 target. Once it succeeds, **Distribute** is the page's primary action. Its
 menu, repeated in the `…` menu, has **Share Package**, which opens the
-system share sheet with the build's one `.deb` file, **Publish to
+system share sheet with the build's one `.deb` file — named
+`<Package>-<Version>-<flavor>-arm64e.deb`, the name every build's package
+carries, together with a copy of the same bytes under
+`<Package>_<Version>_<Architecture>.deb`, the name a package repository
+holds, so a flow that expects that one still finds it —, **Publish to
 Repository** and **Publish to GitHub Release** (below). Go back, choose the
 other target and tap Build to make a separate package. None of them installs
-the package.
+the package. An `.ipa` is shared as it is.
 
 A package already built does not need building again. The first page's
 **Packages** section lists, for each target, the newest release build of the

@@ -47,8 +47,8 @@ Luros 是越狱 iPhone / iPad 上的 IDE，iOS 16 起，roothide 和 rootless �
 
 | 引导 | 包 |
 | --- | --- |
-| roothide | `com.fluoxetine.luros_<版本>_iphoneos-arm64e.deb` |
-| rootless（`/var/jb`） | `com.fluoxetine.luros_<版本>_iphoneos-arm64.deb` |
+| roothide | `com.fluoxetine.luros-<版本>-roothide-arm64e.deb` |
+| rootless（`/var/jb`） | `com.fluoxetine.luros-<版本>-rootless-arm64e.deb` |
 
 iOS 或 iPadOS 16.0 起，A12 及以后的芯片。Irisin 和 icli 不必预先安装：装包用的守护进程、驱动设备的工具，Luros 自己带着。Swift 能跑到哪个系统、哪种 CPU，取决于工具链版本，见 [Compatibility](Documents/Compatibility.md)。
 

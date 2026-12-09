@@ -1269,6 +1269,18 @@ def command_shell(target, arguments):
     return target.interactive(root=arguments.root)
 
 
+def app_package_globs(arch):
+    """The IDE's package, as `make deb` names it and as it was named before.
+
+    `<Package>-<Version>-<flavor>-arm64e.deb` is the one name a build's
+    package carries (PackageFileName in Packages/LurosKit/Sources/LurosCore);
+    the older `<Package>_<Version>_<Architecture>.deb` is still looked for so
+    a build from before the rename installs.
+    """
+    flavor = 'roothide' if arch.endswith('e') else 'rootless'
+    return (f'{BUNDLE_ID}-*-{flavor}-arm64e.deb', f'{BUNDLE_ID}_*_{arch}.deb')
+
+
 def command_install(target, arguments):
     facts = target.gather()
     arch = facts['arch'] or 'iphoneos-arm64e'
@@ -1276,9 +1288,11 @@ def command_install(target, arguments):
     if arguments.all:
         arguments.extensions = arguments.agent_tools = True
     if not arguments.debs or arguments.app:
-        apps = sorted(PACKAGES.glob(f'{BUNDLE_ID}_*_{arch}.deb'), key=lambda path: path.stat().st_mtime)
+        apps = sorted((path for pattern in app_package_globs(arch) for path in PACKAGES.glob(pattern)),
+                      key=lambda path: path.stat().st_mtime)
         if not apps:
-            raise HarnessError(f'no {BUNDLE_ID}_*_{arch}.deb in build/Packages/: run `make deb-{"roothide" if arch.endswith("e") else "rootless"}` first')
+            raise HarnessError(f'no {BUNDLE_ID}-*-{"roothide" if arch.endswith("e") else "rootless"}-arm64e.deb '
+                               f'in build/Packages/: run `make deb-{"roothide" if arch.endswith("e") else "rootless"}` first')
         chosen.insert(0, apps[-1])
     if arguments.extensions:
         chosen += sorted(PACKAGES.glob(f'{BUNDLE_ID}.dev.*_{arch}.deb'))
@@ -1287,7 +1301,7 @@ def command_install(target, arguments):
     if not chosen:
         raise HarnessError('nothing to install')
     chosen = list(dict.fromkeys(chosen))
-    app = [deb for deb in chosen if deb.name.startswith(f'{BUNDLE_ID}_')]
+    app = [deb for deb in chosen if deb.name.startswith((f'{BUNDLE_ID}_', f'{BUNDLE_ID}-'))]
     others = []
     for deb in chosen:
         if deb in app:

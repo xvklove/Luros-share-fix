@@ -128,6 +128,9 @@ public enum PackageRelease {
             throw ToolArgumentError("Nothing was released: version \(version) cannot name a release, whose tag takes only letters, digits, periods, hyphens and underscores. Ask the user for a version such as 1.0.2, set it in luros-project.json and build again.")
         }
         for package in packages {
+            // A release carries the repository's name,
+            // `<Package>_<Version>_<Architecture>.deb`, never the build's own
+            // file name, which is `<Package>-<Version>-<flavor>-arm64e.deb`.
             let name = "\(package.packageID)_\(version)_\(package.architecture).deb"
             guard DistributionReleaseRequest.isAssetName(name) else {
                 throw ToolArgumentError("Nothing was released: GitHub renames a release file named \(name), so its package ID cannot be released as it is.")

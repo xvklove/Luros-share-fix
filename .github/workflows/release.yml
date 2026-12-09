@@ -93,8 +93,8 @@ jobs:
             fi
             echo "${matches[0]}"
           }
-          files=("com.fluoxetine.luros_${version}_iphoneos-arm64e.deb"
-                 "com.fluoxetine.luros_${version}_iphoneos-arm64.deb")
+          files=("com.fluoxetine.luros-${version}-roothide-arm64e.deb"
+                 "com.fluoxetine.luros-${version}-rootless-arm64e.deb")
           # The development extensions, the templates and the dSYMs stay in
           # CI's artifact: the app carries the extensions and the templates
           # inside itself, so no reader installs them, and a symbolication uses

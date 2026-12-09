@@ -111,23 +111,42 @@ public enum ExternalBuild {
         }
 
         reporter.stage("verify", product: nil)
-        let deb = try onePackage(in: packages)
+        let scripted = try onePackage(in: packages)
         let contents: DebArchiveReader.Contents
         let control: DebianControlFile
         do {
-            contents = try DebArchiveReader.contents(of: .path(deb.path), contentsLimit: filterPlistLimit)
+            contents = try DebArchiveReader.contents(of: .path(scripted.path), contentsLimit: filterPlistLimit)
             control = try contents.control()
         } catch {
-            throw BuildFailure("\(deb.lastPathComponent) is not a package Luros can read: \(error)")
+            throw BuildFailure("\(scripted.lastPathComponent) is not a package Luros can read: \(error)")
         }
         let expected = inputs.layout.architecture
         guard let packageID = control.package, let version = control.version else {
-            throw BuildFailure("\(deb.lastPathComponent) names no Package or Version in its control file")
+            throw BuildFailure("\(scripted.lastPathComponent) names no Package or Version in its control file")
         }
         guard control.architecture == expected else {
             throw BuildFailure(
-                "\(deb.lastPathComponent) is for \(control.architecture ?? "no architecture"), not \(expected), the \(inputs.bootstrap.rawValue) package architecture (LUROS_ARCHITECTURE)",
+                "\(scripted.lastPathComponent) is for \(control.architecture ?? "no architecture"), not \(expected), the \(inputs.bootstrap.rawValue) package architecture (LUROS_ARCHITECTURE)",
             )
+        }
+        // The script names its own package; the artifact is kept under the one
+        // name every build's package carries (`PackageFileName`), renamed
+        // inside the build's package folder. The bytes do not change, so the
+        // digest does not either. A name the fields cannot make is kept as the
+        // script wrote it, and the build says so.
+        let name = PackageFileName.distribution(package: packageID, version: version, flavor: inputs.bootstrap.rawValue)
+        var deb = scripted
+        if let name, name != scripted.lastPathComponent {
+            let renamed = packages.appendingPathComponent(name)
+            do {
+                try? FileManager.default.removeItem(at: renamed)
+                try FileManager.default.moveItem(at: scripted, to: renamed)
+                deb = renamed
+            } catch {
+                log("could not name \(scripted.lastPathComponent) as \(name): \(error)")
+            }
+        } else if name == nil {
+            log("\(scripted.lastPathComponent) keeps the script's name: its package ID or version holds a character a file name cannot")
         }
         let bytes = try Data(contentsOf: deb)
         if cancellation.isCancelled {

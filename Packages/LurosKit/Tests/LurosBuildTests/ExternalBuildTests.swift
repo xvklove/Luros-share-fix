@@ -177,8 +177,12 @@ final class ExternalBuildTests: XCTestCase {
         XCTAssertEqual(artifact.projectID, project.id)
         XCTAssertEqual(artifact.buildID, taskID.rawValue)
         let work = worker.store.buildsDirectory.appendingPathComponent(project.id).appendingPathComponent(taskID.rawValue)
-        XCTAssertEqual(artifact.path, work.appendingPathComponent("package/\(deb.lastPathComponent)").path, "the package stays in the build's folder")
-        XCTAssertEqual(artifact.digest, try CanonicalJSON.sha256Tag(Data(contentsOf: deb)))
+        XCTAssertEqual(
+            artifact.path,
+            work.appendingPathComponent("package/com.example.imported-1.0.1-roothide-arm64e.deb").path,
+            "the package stays in the build's folder, under the one name a build's package carries",
+        )
+        XCTAssertEqual(artifact.digest, try CanonicalJSON.sha256Tag(Data(contentsOf: deb)), "renaming the copy leaves its bytes alone")
         XCTAssertEqual(
             artifact.packageFiles,
             ["/Library/MobileSubstrate/DynamicLibraries/Imported.dylib", "/Library/MobileSubstrate/DynamicLibraries/Imported.plist"],

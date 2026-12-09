@@ -145,13 +145,51 @@ enum DistributionPackages {
     /// the epoch's colon spelled `%3a` as dpkg-name does; nil for fields it
     /// refuses, so no other path is ever made from them.
     static func fileName(package: String, version: String, architecture: String) -> String? {
-        let name = "\(package)_\(version.replacingOccurrences(of: ":", with: "%3a"))_\(architecture).deb"
-        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.+-~_%")
-        guard !package.isEmpty, !version.isEmpty, !architecture.isEmpty,
-              !name.hasPrefix("."), name.count <= 255,
-              name.dropLast(4).allSatisfy(allowed.contains)
-        else { return nil }
-        return name
+        PackageFileName.legacy(package: package, version: version, architecture: architecture)
+    }
+
+    /// `<Package>-<Version>-<flavor>-arm64e.deb`, the name a build's package
+    /// carries and a shared copy of it keeps (`PackageFileName`); nil for
+    /// fields a file name cannot hold.
+    static func distributionFileName(package: String, version: String, bootstrap: BuildBootstrap) -> String? {
+        PackageFileName.distribution(package: package, version: version, flavor: bootstrap.rawValue)
+    }
+
+    /// The control file's `Architecture` for a target: the real one, which the
+    /// `arm64e` in the file name never replaces.
+    static func architecture(of bootstrap: BuildBootstrap) -> String {
+        bootstrap == .rootless ? "iphoneos-arm64" : "iphoneos-arm64e"
+    }
+
+    /// What the share sheet gets for one package: its build's file, then a
+    /// copy under any other name the same package is known by — the one a
+    /// package repository holds (`fileName`) — so a flow that expects that
+    /// name still finds it. Copies are made in the temporary folder, under
+    /// the package's own name, never through a link; a copy already there
+    /// with the same bytes is reused.
+    static func shareItems(
+        package: String,
+        version: String,
+        bootstrap: BuildBootstrap,
+        file: URL,
+        digest: String,
+    ) -> [URL] {
+        let names = [
+            distributionFileName(package: package, version: version, bootstrap: bootstrap),
+            fileName(package: package, version: version, architecture: architecture(of: bootstrap)),
+        ].compactMap { $0 }
+        var items: [URL] = [file]
+        var seen: Set<String> = [file.lastPathComponent]
+        for name in names {
+            guard seen.insert(name).inserted else { continue }
+            let copy = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            if sha256(ofFileAt: copy.path) != digest {
+                try? FileManager.default.removeItem(at: copy)
+                guard (try? FileManager.default.copyItem(at: file, to: copy)) != nil else { continue }
+            }
+            items.append(copy)
+        }
+        return items
     }
 
     /// Every record that reads, in no particular order.

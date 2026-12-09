@@ -3794,6 +3794,26 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   `@PREFIX@`/`@ROOTFS@` filled and `sh -n` passing, `control.tar.gz`
   (`controlCompression = .gzip`, which the host reads) and `data.tar.zst`. LurosDebArchive brings
   `libarchive.xcframework` into luros-build, reviewed in `Licenses/`.
+- **A build's package is named `<Package>-<Version>-<flavor>-arm64e.deb`**
+  (owner, 2026-12-09), such as
+  `com.fluoxetine.luros-1.0.4-rootless-arm64e.deb` or
+  `com.fluoxetine.luros-1.0.4-roothide-arm64e.deb`, for the IDE's own
+  `make deb` and every project's build alike: `PackageFileName` in
+  LurosCore is the one rule, used by `Packager` (luros-build), by
+  `ExternalBuild` (which renames the script's one `.deb` inside its
+  package folder, bytes untouched) and by the share sheet
+  (`DistributionPackages.shareItems`). The `arm64e` is a naming
+  convention only: the control file's `Architecture` stays
+  `iphoneos-arm64` for rootless and `iphoneos-arm64e` for roothide, and
+  the slices in the binaries stay what the toolchain built. A package
+  repository is unchanged — `distributionPublish`, a GitHub release and
+  the repository's index still take
+  `<Package>_<Version>_<Architecture>.deb` (`PackageFileName.legacy`,
+  dpkg-name's colon `%3a`) — so Share Package hands the sheet the build's
+  file and a copy of the same bytes under that name, in the temporary
+  folder, and a flow that expects it still finds one. An `.ipa` is shared
+  as it is. The epoch's colon is `%3a` in both names, and a field that
+  cannot name a file refuses the build rather than making a path.
 - **Workspace builds** (owner, 2026-10-23: an imported repository stays
   external and keeps its own build; it is never converted to a description).
   A workspace declares one script in its manifest, `"external": {script,

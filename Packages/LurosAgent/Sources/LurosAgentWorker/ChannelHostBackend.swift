@@ -180,11 +180,21 @@ public struct ChannelHostBackend: AgentHostBackend {
             case "artifact":
                 if let artifact = try? event.payload?.decode(LurosProtocol.BuildArtifact.self) {
                     let file = artifact.path.map { ($0 as NSString).lastPathComponent }
-                    let bootstrap = artifact.bootstrap.map { "_\($0)" } ?? ""
+                    // Without a path the artifact is named as every build's
+                    // package is (`PackageFileName`); an ipa keeps its own.
+                    let fallback = if artifact.format == LurosProtocol.BuildArtifact.ipaFormat {
+                        "\(artifact.packageID)-\(artifact.version).ipa"
+                    } else {
+                        PackageFileName.distribution(
+                            package: artifact.packageID,
+                            version: artifact.version,
+                            flavor: artifact.bootstrap ?? "",
+                        ) ?? "\(artifact.packageID)-\(artifact.version).deb"
+                    }
                     artifacts.append(LurosAgent.BuildArtifact(
                         id: artifact.artifactID,
                         kind: .package,
-                        name: file ?? "\(artifact.packageID)_\(artifact.version)\(bootstrap).deb",
+                        name: file ?? fallback,
                         digest: artifact.digest,
                     ))
                     // The artifact names the LUROS_BUILD_ID luros_package_confirm_loaded matches.

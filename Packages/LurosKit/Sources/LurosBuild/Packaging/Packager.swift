@@ -281,9 +281,19 @@ public struct Packager: Sendable {
             writer.maintainerScripts[script] = Data(substituted.utf8)
         }
 
-        let destination = inputs.workDirectory
-            .appendingPathComponent("\(project.package.id)_\(project.package.version)_\(layout.architecture).deb")
-            .path
+        // `<Package>-<Version>-<flavor>-arm64e.deb`: the one name every build's
+        // package carries (`PackageFileName`). The `arm64e` is a naming
+        // convention; the control file's `Architecture` stays the real one.
+        guard let name = PackageFileName.distribution(
+            package: project.package.id,
+            version: project.package.version,
+            flavor: inputs.bootstrap == .rootless ? "rootless" : "roothide",
+        ) else {
+            throw BuildFailure(
+                "\(project.package.id) \(project.package.version) cannot be named as a package file: its package ID or version holds a character a file name cannot.",
+            )
+        }
+        let destination = inputs.workDirectory.appendingPathComponent(name).path
         try writer.write(toPath: destination)
         let data = try Data(contentsOf: URL(fileURLWithPath: destination))
         return Output(

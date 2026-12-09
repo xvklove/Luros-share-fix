@@ -14,20 +14,31 @@ enum DistributionPublishing {
     struct Item {
         var path: String?
         var digest: String
+        var packageID: String
         var version: String
+        var bootstrap: BuildBootstrap
+        /// An `.ipa` is an app, not a package: it is shared as it is.
+        var isIPA: Bool
         /// The line a confirmation names it by.
         var title: String
 
-        init(path: String?, digest: String, packageID: String, version: String, bootstrap: BuildBootstrap) {
+        init(path: String?, digest: String, packageID: String, version: String, bootstrap: BuildBootstrap, isIPA: Bool = false) {
             self.path = path
             self.digest = digest
+            self.packageID = packageID
             self.version = version
+            self.bootstrap = bootstrap
+            self.isIPA = isIPA
             title = "\(packageID) \(version) (\(bootstrap.rawValue))"
         }
     }
 
     /// The share sheet with the package, pointing at `anchor`; a share that
     /// completes makes it Shared (`SharedPackages`) and calls `onShared`.
+    ///
+    /// The sheet gets the build's own file and, beside it, a copy of the same
+    /// bytes under the name a package repository holds it by, so a flow that
+    /// expects `<Package>_<Version>_<Architecture>.deb` still finds one.
     static func share(
         _ item: Item,
         from presenter: UIViewController,
@@ -35,10 +46,24 @@ enum DistributionPublishing {
         onShared: @escaping () -> Void = {},
     ) async {
         do {
-            let file = try await Task.detached {
-                try DistributionPackages.verify(path: item.path, digest: item.digest)
+            let packageID = item.packageID
+            let version = item.version
+            let bootstrap = item.bootstrap
+            let isIPA = item.isIPA
+            let digest = item.digest
+            let path = item.path
+            let files = try await Task.detached { () throws -> [URL] in
+                let file = try DistributionPackages.verify(path: path, digest: digest)
+                guard !isIPA else { return [file] }
+                return DistributionPackages.shareItems(
+                    package: packageID,
+                    version: version,
+                    bootstrap: bootstrap,
+                    file: file,
+                    digest: digest,
+                )
             }.value
-            let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+            let sheet = UIActivityViewController(activityItems: files, applicationActivities: nil)
             sheet.popoverPresentationController?.sourceItem = anchor
             sheet.completionWithItemsHandler = { _, completed, _, _ in
                 guard completed else { return }

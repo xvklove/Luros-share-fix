@@ -92,7 +92,12 @@ extension BuiltInSkills {
            an absolute target resolves against the system.
         4. Write exactly one `.deb` into `$LUROS_PACKAGE_DIR`, for example
            `dpkg-deb -b --root-owner-group "$stage" "$LUROS_PACKAGE_DIR/"`
-           when the environment section lists dpkg-deb.
+           when the environment section lists dpkg-deb. Its own file name does
+           not matter: Luros keeps the artifact under
+           `<Package>-<Version>-<flavor>-arm64e.deb`, the name every build's
+           package carries, renaming the file in the build's folder without
+           touching its bytes. The `arm64e` there is a naming convention; the
+           control file's `Architecture` must stay `$LUROS_ARCHITECTURE`.
 
         A tweak logs the marker `luros_package_confirm_loaded` looks for from its
         constructor: `LurosLoaded <LUROS_BUILD_ID>` with `os_log`, under a
