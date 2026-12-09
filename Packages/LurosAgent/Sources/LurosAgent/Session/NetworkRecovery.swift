@@ -172,8 +172,52 @@ enum NetworkRecovery {
     /// A failure kwwk tries again and a missing route explains: a
     /// connection dropped, refused or timed out.
     static func isLostConnection(_ failure: ProviderFailure) -> Bool {
-        failure.isRetryable && [.transport, .timeout].contains(failure.category)
+        if failure.isRetryable, [.transport, .timeout].contains(failure.category) { return true }
+        return namesLostConnection(failure)
     }
+
+    /// A failure that is only the system's own sentence for a connection the
+    /// network dropped — "The network connection was lost." and its
+    /// translation — because it kept none of its domain, code or retry hint.
+    ///
+    /// A thrown `NSError`'s `localizedDescription`, and the text an older log
+    /// kept, are all that survives of such a failure, and kwwk's classifier
+    /// looks for English keywords only, so a translated sentence reads as an
+    /// unknown failure: no reason on screen, no retry, no continuation. The
+    /// sentence is matched against the one `NSURLErrorDomain` gives each
+    /// connectivity code, so no copy is written down here and the check holds
+    /// in every language. A failure the provider marked as not to retry is
+    /// never one of these.
+    static func namesLostConnection(_ failure: ProviderFailure) -> Bool {
+        // A failure that still names its domain or code is read by its
+        // category already; this is for the one that kept only a sentence.
+        guard failure.httpStatus == nil, failure.providerCode == nil,
+              failure.transportDomain == nil, failure.transportCode == nil,
+              failure.shouldRetry != false
+        else { return false }
+        let text = failure.message.lowercased()
+        guard !text.isEmpty else { return false }
+        return lostConnectionSentences.contains { text.contains($0) }
+    }
+
+    /// The system's sentence for each connectivity code, in the language the
+    /// device is in. A platform that gives one generic sentence for every code
+    /// leaves nothing to match on, and the list is then empty rather than a
+    /// catch-all.
+    private static let lostConnectionSentences: [String] = {
+        let generic = NSError(domain: NSURLErrorDomain, code: -1).localizedDescription.lowercased()
+        var seen: Set<String> = []
+        return [
+            NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+            NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost,
+            NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
+            NSURLErrorTimedOut, NSURLErrorSecureConnectionFailed,
+        ].compactMap { code -> String? in
+            let sentence = NSError(domain: NSURLErrorDomain, code: code).localizedDescription.lowercased()
+            guard !sentence.isEmpty, sentence != generic, seen.insert(sentence).inserted else { return nil }
+            return sentence
+        }
+    }()
 
     /// `NSURLErrorSecureConnectionFailed`: a TLS handshake that failed, as
     /// one does while the network changes under it. A certificate that will

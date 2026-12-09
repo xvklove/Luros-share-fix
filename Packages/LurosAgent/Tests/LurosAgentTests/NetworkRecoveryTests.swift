@@ -531,4 +531,157 @@ struct NetworkRecoveryTests {
         #expect(events.last == .finished(reason: .completed))
         await session.close()
     }
+
+    // MARK: - A failure that kept nothing but its sentence
+
+    /// What the device records when a request fails this way is the system's
+    /// own sentence — "网络连接已中断。" is `NSURLErrorNetworkConnectionLost` —
+    /// with no domain, code or status beside it. kwwk's classifier reads
+    /// English keywords and a transport code, so in a language that is not
+    /// English it reads no cause from that text and used to end the turn
+    /// without a continuation. The sentence is asserted as the system writes
+    /// it, never as copy of our own.
+    @Test(arguments: [
+        NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+        NSURLErrorCannotConnectToHost, NSURLErrorTimedOut,
+    ])
+    func `a failure that kept only the system's sentence for a lost connection is one`(code: Int) {
+        let failure = ProviderFailure(message: NSError(domain: NSURLErrorDomain, code: code).localizedDescription)
+        #expect(failure.transportCode == nil && failure.transportDomain == nil, "nothing but the sentence")
+        #expect(NetworkRecovery.isLostConnection(failure), "\(failure.message)")
+    }
+
+    @Test
+    func `a sentence that is not a lost connection is left alone`() {
+        let certificate = NSError(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted)
+            .localizedDescription
+        #expect(!NetworkRecovery.isLostConnection(ProviderFailure(message: certificate)))
+        #expect(!NetworkRecovery.isLostConnection(ProviderFailure(message: "The build could not be started.")))
+        #expect(!NetworkRecovery.isLostConnection(ProviderFailure(message: "")))
+        let lost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost).localizedDescription
+        #expect(
+            !NetworkRecovery.isLostConnection(ProviderFailure(message: lost, shouldRetry: false)),
+            "a provider that said not to ask again is believed",
+        )
+        #expect(
+            !NetworkRecovery.isLostConnection(ProviderFailure(message: lost, httpStatus: 401)),
+            "a status is the request's, whatever the prose says",
+        )
+    }
+
+    /// A reply the faux provider ends with nothing but the system's sentence:
+    /// no structured `failure`, no transport code, exactly what the device
+    /// records.
+    private static func fauxSentenceFailure(_ code: Int) -> FauxResponseStep {
+        .message(fauxAssistantMessage(
+            blocks: [],
+            stopReason: .error,
+            errorMessage: NSError(domain: NSURLErrorDomain, code: code).localizedDescription,
+        ))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `a connection lost with nothing but its sentence continues without another user message`() async throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        faux.setResponses([
+            Self.fauxSentenceFailure(NSURLErrorNetworkConnectionLost),
+            .message(fauxAssistantMessage("Recovered.")),
+        ])
+        let session = try await Self.session(home, faux)
+        await session.setNetworkRetryDelayForTesting(.milliseconds(20))
+        let events = try await Self.events(of: session, prompt: "Hi")
+        #expect(faux.state.callCount == 2)
+        #expect(events.contains(.messageFinished(text: "Recovered.")))
+        #expect(events.last == .finished(reason: .completed))
+        #expect(events.count(where: { if case .userMessage = $0 { true } else { false } }) == 1)
+        // The attempt that failed is not a turn the model wrote: it came off
+        // the conversation the continuation went on from.
+        let transcript = try await session.log.readTranscript()
+        #expect(!transcript.contains { message in
+            if case let .assistant(assistant) = message { assistant.stopReason == .error } else { false }
+        }, "the failed attempt is not in the conversation")
+        await session.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `three sentence failures end the run and the next run gets a fresh budget`() async throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        faux.setResponses(Array(
+            repeating: Self.fauxSentenceFailure(NSURLErrorNetworkConnectionLost),
+            count: AgentSession.maximumNetworkRetries + 1,
+        ))
+        let session = try await Self.session(home, faux)
+        await session.setNetworkRetryDelayForTesting(.milliseconds(20))
+        let events = try await Self.events(of: session, prompt: "Hi")
+        #expect(faux.state.callCount == AgentSession.maximumNetworkRetries + 1, "the request and three continuations")
+        #expect(events.last == .finished(reason: .failed))
+        faux.setResponses([
+            Self.fauxSentenceFailure(NSURLErrorNetworkConnectionLost),
+            .message(fauxAssistantMessage("Next run recovered.")),
+        ])
+        let stream = try await session.events(afterSeq: 0)
+        try await session.prompt("Try once more")
+        var finishes = 0
+        var recovered = false
+        for await record in stream {
+            if record.event == .messageFinished(text: "Next run recovered.") { recovered = true }
+            if case .finished = record.event { finishes += 1 }
+            if finishes == 2 { break }
+        }
+        await session.waitForIdle()
+        #expect(recovered)
+        await session.close()
+    }
+
+    /// The continuation is for the network's failures only: a request that
+    /// failed for any other reason ends the turn as it did.
+    @Test(.timeLimit(.minutes(1)))
+    func `a request that failed for another reason is not continued`() async throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        faux.setResponses([
+            .factory { _, _, _, _ in throw CocoaError(.fileNoSuchFile) },
+            .message(fauxAssistantMessage("Should not run.")),
+        ])
+        let session = try await Self.session(home, faux)
+        await session.setNetworkRetryDelayForTesting(.milliseconds(20))
+        let events = try await Self.events(of: session, prompt: "Hi")
+        #expect(faux.state.callCount == 1)
+        #expect(!events.contains(.reconnecting))
+        #expect(events.last == .finished(reason: .failed))
+        await session.close()
+    }
+
+    /// A reply that already ran a call is the conversation's: the calls'
+    /// results follow it, and the continuation goes on from those.
+    @Test(.timeLimit(.minutes(1)))
+    func `a failed reply after a call keeps its results and continues from them`() async throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        try home.write("README.md", "Hello\n")
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        faux.setResponses([
+            .message(fauxAssistantMessage(blocks: [
+                fauxToolCall(name: "file_read", arguments: ["reason": "Read the readme", "path": "README.md"]),
+            ], stopReason: .toolUse)),
+            Self.fauxSentenceFailure(NSURLErrorNetworkConnectionLost),
+            .message(fauxAssistantMessage("It says hello.")),
+        ])
+        let session = try await Self.session(home, faux)
+        await session.setNetworkRetryDelayForTesting(.milliseconds(20))
+        let events = try await Self.events(of: session, prompt: "What does the readme say?")
+        #expect(events.count(where: Self.isCall) == 1, "the call ran once")
+        #expect(events.contains(.messageFinished(text: "It says hello.")))
+        #expect(events.last == .finished(reason: .completed))
+        await session.close()
+    }
 }

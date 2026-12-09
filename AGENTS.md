@@ -1623,6 +1623,22 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   message classified by `NetworkRecovery.isLostConnection` or
   `isFailedHandshake` qualifies; tool, persistence, authentication, quota,
   certificate and other non-network errors do not schedule a continuation.
+  A failure that kept nothing but the system's own sentence for a dropped
+  connection — `NSURLErrorNetworkConnectionLost`'s "网络连接已中断。" and its
+  translation, which is what a thrown `NSError` leaves — carries no domain,
+  code or status, and kwwk's classifier reads English keywords only, so it
+  reads as `.unknown` and used to end the turn uncontinued.
+  `NetworkRecovery.namesLostConnection` compares such a message against the
+  sentence `NSURLErrorDomain` gives each connectivity code in the device's
+  language (never a written-down copy), and a failure the provider marked
+  `shouldRetry == false` or that names a status is not one of them. A run
+  that throws is read the same way in `recordRunError`.
+  Before continuing, `discardFailedAttempt` takes the failed reply off the
+  end of the conversation and starts a new segment: kwwk's `continue()`
+  refuses to continue from an assistant message, and the attempt it ended
+  on an error is not a turn the model wrote (its loop returns before
+  running any call it carries, so nothing it names has happened). A
+  conversation ending on a tool result — the calls did run — is left alone.
   Stop/close cancel the waiter through the existing abort path. Fresh
   reader input and manual pending-queue resume supersede it, including the
   race before the waiter is registered. The next explicit run starts with

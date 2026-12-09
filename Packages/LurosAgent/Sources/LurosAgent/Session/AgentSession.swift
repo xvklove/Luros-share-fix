@@ -2040,7 +2040,12 @@ public actor AgentSession {
     }
 
     private func recordRunError(_ error: Error) async {
-        networkFailure = nil
+        // A run that threw a lost connection is the same failure a streamed one
+        // is: it is kept for `resumeAfterNetworkFailure`, which needs it after
+        // this run's loop has returned. Anything else — a tool, a write, a
+        // refused sign-in, a stop — keeps the continuation away.
+        let failure = ProviderFailure.capture(error)
+        networkFailure = aborted || !NetworkRecovery.isLostConnection(failure) ? nil : failure
         runFailed = true
         if aborted {
             return
@@ -2091,6 +2096,16 @@ public actor AgentSession {
             networkFailure = nil
             runFailed = false
             do {
+                // kwwk continues from the last message and refuses to continue
+                // from an assistant one, so the attempt that failed comes off
+                // the end of the conversation first: it is not a turn the model
+                // wrote. The log keeps it as its `error` event.
+                try await discardFailedAttempt()
+            } catch {
+                await pausePending(error: error)
+                return
+            }
+            do {
                 // Reuse the agent's history, including settled tool results;
                 // never prompt the same user message a second time.
                 try await agent.continue()
@@ -2098,6 +2113,28 @@ public actor AgentSession {
                 await recordRunError(error)
             }
         }
+    }
+
+    /// Takes the failed reply off the end of the conversation, so the
+    /// continuation goes on from the input that failed rather than from an
+    /// assistant message kwwk will not continue from.
+    ///
+    /// A reply kwwk ended on an error is dropped whole, tool calls it carries
+    /// included: its loop returns on that error before running any of them, so
+    /// nothing it names has happened. A conversation whose last message is a
+    /// tool result — the calls did run — is left as it is, and kwwk continues
+    /// from that result.
+    private func discardFailedAttempt() async throws {
+        guard case let .assistant(last)? = agent.state.messages.last,
+              last.stopReason == .error
+        else { return }
+        let messages = Array(agent.state.messages.dropLast())
+        try await settlePendingBeforeHistoryChange()
+        agent.state.messages = messages
+        // a whole, shorter conversation starts a segment of its own, as a
+        // compaction's or a repair's does
+        try await startConversationSegment(messages)
+        snapshotStale = true
     }
 
     /// Whether the device has a route to the network now, which tells a
