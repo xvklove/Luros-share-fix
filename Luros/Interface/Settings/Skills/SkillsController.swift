@@ -256,17 +256,13 @@ final class SkillsController: TableController {
     /// Copies the pick in, asking first before it replaces a skill of the
     /// same place; afterwards a problem the agent finds with it is shown.
     @objc private dynamic func add(_ url: URL, replacing: Bool) {
-        let folder = folder
+        let target = folder.root
         Task { [weak self] in
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
             do {
-                try DataFolder.app.makeLevels(to: folder.root)
-                let location = try await Task.detached { try folder.add(url, replacing: replacing) }.value
+                try DataFolder.app.makeLevels(to: target)
+                let location = try await SecurityScopedFileReader.coordinateRead(at: url) { local in
+                    try SkillFolder(root: target).add(local, replacing: replacing)
+                }
                 SPIndicator.present(title: String(localized: "Imported"), preset: .done, haptic: .success)
                 self?.load(then: [location])
             } catch let SkillFolder.Failure.exists(location) {

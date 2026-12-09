@@ -31,6 +31,8 @@ final class ChatTopBlurView: UIView {
     /// material alone is still see-through over a bright picture, and the bar
     /// has to read as the frosted edge of the page, not as a window onto it.
     private var veil: TintVeil?
+    private var variableBlurFilter: NSObject?
+    private var observer: NSObjectProtocol?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -39,6 +41,13 @@ final class ChatTopBlurView: UIView {
         backgroundColor = .clear
         frost.locations = [0, 1]
         layer.addSublayer(frost)
+        observer = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            self?.updateFrost()
+        }
         updateFrost()
         guard #available(iOS 26, *) else {
             let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
@@ -79,7 +88,12 @@ final class ChatTopBlurView: UIView {
         filter.setValue(5.0, forKey: "inputRadius")
         filter.setValue(mask.cgImage, forKey: "inputMaskImage")
         filter.setValue(true, forKey: "inputNormalizeEdges")
-        layer.filters = [filter]
+        variableBlurFilter = filter
+        updateFrost()
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
     @available(*, unavailable)
@@ -114,27 +128,39 @@ final class ChatTopBlurView: UIView {
         case .image:
             // The picture's own colour across its top, or the whole picture's
             // when its top cannot be read yet, so the bar is never left with
-            // nothing but the material's white.
-            color = ChatBackgroundView.topTint() ?? ChatBackgroundView.pictureTint()
+            // nothing but the material's white. At a low opacity the picture
+            // is only a hint of colour over the page, and the bar has to be
+            // as much of a hint: the colour is laid over the page's own at
+            // the very opacity the picture is drawn at.
+            let picture = ChatBackgroundView.topTint() ?? ChatBackgroundView.pictureTint()
+            let fade = CGFloat(ChatBackground.opacity)
+            color = picture.map { ChatBackgroundView.over($0, on: UIColor.pageBackground, opacity: fade) }
+                ?? UIColor.pageBackground.resolvedColor(with: traitCollection)
         }
-        if blurView != nil {
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        layer.filters = reduceTransparency ? nil : variableBlurFilter.map { [$0] }
+        if let blurView {
+            blurView.isHidden = reduceTransparency
             // The material is milk in light mode and thin in both, so the bar
             // read as a window onto the page and as white rather than as the
             // page. Its own colour, laid on all but solid and thinning only
             // at the very bottom, is the frosted edge it should be.
             frost.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor]
-            veil?.gradient.locations = [0, 0.7, 1]
+            veil?.gradient.locations = reduceTransparency ? [0, 0.85, 1] : [0, 0.7, 1]
             veil?.gradient.colors = color.map {
                 [
                     $0.cgColor,
-                    $0.withAlphaComponent(0.85).cgColor,
+                    $0.withAlphaComponent(reduceTransparency ? 1.0 : 0.85).cgColor,
                     $0.withAlphaComponent(0).cgColor,
                 ]
             } ?? [UIColor.clear.cgColor, UIColor.clear.cgColor, UIColor.clear.cgColor]
             return
         }
+        frost.locations = reduceTransparency ? [0, 0.85, 1] : [0, 1]
         frost.colors = color.map {
-            [$0.cgColor, $0.withAlphaComponent(0).cgColor]
+            reduceTransparency
+                ? [$0.cgColor, $0.cgColor, $0.withAlphaComponent(0).cgColor]
+                : [$0.cgColor, $0.withAlphaComponent(0).cgColor]
         } ?? [UIColor.clear.cgColor, UIColor.clear.cgColor]
     }
 

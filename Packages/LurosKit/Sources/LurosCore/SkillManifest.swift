@@ -11,9 +11,8 @@ import Foundation
 /// and the next `---` line; nothing else of YAML is read, so a description
 /// written as a block (`description: >`) is that one character to kwwk.
 public struct SkillManifest: Sendable, Equatable {
-    /// kwwk's bounds (`Skills.maxNameLength`, `maxDescriptionLength`).
+    /// kwwk's bound (`Skills.maxNameLength`).
     public static let maximumNameLength = 64
-    public static let maximumDescriptionLength = 1024
 
     /// Why a name is none kwwk takes, the first rule it breaks.
     public enum NameProblem: Sendable, Equatable {

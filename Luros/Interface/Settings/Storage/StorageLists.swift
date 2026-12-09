@@ -116,6 +116,7 @@ final class StorageProjectsController: TableController {
         case .deleteAll:
             content.text = String(localized: "Delete Every Project")
             content.textProperties.color = .systemRed
+            content.leadingGlyph(.wipe, tint: .systemRed)
             cell.accessoryType = .none
             cell.selectionStyle = .default
             cell.isAccessibilityElement = false
@@ -350,6 +351,7 @@ final class StorageConversationsController: TableController {
         case .deleteAll:
             content.text = String(localized: "Delete Every Conversation")
             content.textProperties.color = .systemRed
+            content.leadingGlyph(.wipe, tint: .systemRed)
             cell.accessoryType = .none
             cell.isAccessibilityElement = false
         case let .conversation(_, title, project, bytes):

@@ -161,6 +161,15 @@ final class PermissionModeController: TableController {
 
     // MARK: - Table
 
+    /// The glyph a mode's row carries: what the mode does, not how much it asks.
+    private static func glyph(for mode: ApprovalMode) -> SettingsGlyph {
+        switch mode {
+        case .confirm: .modeConfirm
+        case .relaxed: .modeRelaxed
+        case .full: .modeFull
+        }
+    }
+
     private func cell(in tableView: UITableView, row: Row) -> UITableViewCell {
         switch row.id {
         case let .mode(mode):
@@ -168,6 +177,7 @@ final class PermissionModeController: TableController {
                 ?? UITableViewCell(style: .default, reuseIdentifier: "mode")
             var content = cell.defaultContentConfiguration()
             content.text = AgentPermissions.title(for: mode)
+            content.leadingGlyph(Self.glyph(for: mode))
             cell.contentConfiguration = content
             let selected = row.selected
             cell.accessoryType = selected ? .checkmark : .none
@@ -182,6 +192,7 @@ final class PermissionModeController: TableController {
             content.text = row.id == .asksBeforeScreen
                 ? String(localized: "Ask Before Using the Screen")
                 : String(localized: "Let the Agent Unlock the Device")
+            content.leadingGlyph(row.id == .asksBeforeScreen ? .screenAccess : .unlock)
             cell.contentConfiguration = content
             cell.selectionStyle = .none
             let toggle = (cell.accessoryView as? UISwitch) ?? UISwitch()
@@ -203,6 +214,7 @@ final class PermissionModeController: TableController {
             var content = UIListContentConfiguration.valueCell()
             content.text = String(localized: "Device Passcode")
             content.secondaryText = String(localized: "Saved")
+            content.leadingGlyph(.passcode)
             cell.contentConfiguration = content
             cell.accessoryType = .disclosureIndicator
             return cell

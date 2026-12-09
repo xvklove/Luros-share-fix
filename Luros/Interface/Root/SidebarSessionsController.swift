@@ -173,8 +173,12 @@ final class SidebarSessionsController: UIViewController {
 
     func refresh() {
         guard isViewLoaded else { return }
+        let next = runtime.summaries.filter { $0.projectName == projectName }
+        // Streamed output fires `onChange` on every batch while summaries stay
+        // unchanged; skip diffing the sidebar table when nothing listed moved.
+        guard next != chats else { return }
         let previous = Dictionary(uniqueKeysWithValues: chats.map { ($0.id, $0) })
-        chats = runtime.summaries.filter { $0.projectName == projectName }
+        chats = next
         let pinChanged = chats.contains { chat in
             previous[chat.id].map { $0.isPinned != chat.isPinned } ?? false
         }

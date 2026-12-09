@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "projectID": "b9f769c1-39ae-52d4-a8fe-1b3f002b3471",
+  "kind": "tweak",
+  "template": {
+    "extensionID": "com.fluoxetine.luros.dev.tweak",
+    "templateID": "objc-hook",
+    "version": "0.1.1",
+    "digest": "sha256:f7aa0129fcb88ba57ea493d55f34828fd0bc1a435e5a0e3145dedf16118d4dc6"
+  },
+  "environment": {
+    "toolchain": {
+      "id": "clt-27.0-sample",
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "sdk": {
+      "id": "iPhoneOS27.0-00000000",
+      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  },
+  "language": "objc",
+  "deploymentTarget": "16.0",
+  "architectures": {
+    "rootless": [
+      "arm64"
+    ]
+  },
+  "configurations": {
+    "Debug": {
+      "optimization": "0",
+      "debugInfo": true
+    },
+    "Release": {
+      "optimization": "2",
+      "debugInfo": true,
+      "obfuscation": {
+        "stripAll": true
+      }
+    }
+  },
+  "products": [
+    {
+      "id": "tweak",
+      "type": "dylib",
+      "name": "LurosTweak",
+      "sources": [
+        "Sources/*.m"
+      ],
+      "objcARC": true,
+      "frameworks": [
+        "Foundation",
+        "UIKit"
+      ],
+      "libraries": [
+        "substrate"
+      ],
+      "extensionSupport": [
+        {
+          "extension": "com.fluoxetine.luros.dev.tweak",
+          "component": "substrate"
+        }
+      ]
+    }
+  ],
+  "build": {
+    "steps": [
+      {
+        "type": "compile",
+        "product": "tweak"
+      },
+      {
+        "type": "link",
+        "product": "tweak"
+      },
+      {
+        "type": "lipo",
+        "product": "tweak"
+      },
+      {
+        "type": "sign",
+        "product": "tweak",
+        "identity": "adhoc"
+      }
+    ]
+  },
+  "package": {
+    "id": "com.example.lurostweak",
+    "name": "Luros Tweak",
+    "version": "0.0.1",
+    "description": "Built on this device with Luros.",
+    "author": "Luros User",
+    "section": "Tweaks",
+    "depends": [
+      "mobilesubstrate"
+    ],
+    "layout": [
+      {
+        "path": "/Library/MobileSubstrate/DynamicLibraries/LurosTweak.dylib",
+        "product": "tweak"
+      }
+    ],
+    "tweakFilter": {
+      "dylib": "tweak",
+      "bundles": [
+        "com.apple.springboard"
+      ]
+    }
+  }
+}

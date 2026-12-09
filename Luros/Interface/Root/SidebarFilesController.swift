@@ -752,7 +752,7 @@ private final class FileGuideLinesView: UIView {
     override func draw(_: CGRect) {
         guard !continues.isEmpty else { return }
         let path = UIBezierPath()
-        path.lineWidth = 1 / UIScreen.main.scale
+        path.lineWidth = Hairline.length(for: self)
         let middle = bounds.midY
         for (level, carriesOn) in continues.enumerated() {
             let x = Self.base + CGFloat(level) * Self.step + Self.iconCentre

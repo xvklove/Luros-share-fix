@@ -12,8 +12,12 @@ final class LurosEditorTheme: Theme {
     let lineNumberFont: UIFont
 
     init(size: CGFloat = 14) {
-        font = .monospacedSystemFont(ofSize: size, weight: .regular)
-        lineNumberFont = .monospacedSystemFont(ofSize: max(10, size - 2), weight: .regular)
+        font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: .monospacedSystemFont(ofSize: size, weight: .regular),
+        )
+        lineNumberFont = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+            for: .monospacedSystemFont(ofSize: max(11, size - 2), weight: .regular),
+        )
     }
 
     var textColor: UIColor { .label }

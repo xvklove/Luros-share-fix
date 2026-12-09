@@ -92,6 +92,25 @@ public extension GitService {
         }
     }
 
+    /// Keeps the checked-out branch's side of every conflicting path and
+    /// commits the merge with it.
+    func keepOurs(_ request: GitMergeKeepOursRequest) throws -> GitMergeResponse {
+        let repository = try open(request.projectID).repository
+        let paths = try mapped { try repository.conflictPaths() }
+        guard !paths.isEmpty else {
+            throw LurosError(.conflict, "No paths conflict: there is nothing for this branch's version to settle.")
+        }
+        let author = try author(name: nil, email: nil, repository: repository)
+        let commit = try mapped {
+            _ = try repository.keepOurVersion(paths)
+            return try repository.commitMerge(
+                message: request.message ?? "Merge with the remote, keeping this branch's version",
+                author: author,
+            )
+        }
+        return GitMergeResponse(outcome: .merged, commit: commit)
+    }
+
     func abortMerge(_ request: GitMergeAbortRequest) throws -> GitMergeAbortResponse {
         let repository = try open(request.projectID).repository
         try mapped { try repository.abortMerge() }

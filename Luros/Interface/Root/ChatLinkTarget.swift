@@ -17,7 +17,7 @@ enum ChatLinkTarget {
     /// (`RepositoryImportFlow`), never a destination.
     static func resolve(_ link: LurosLink, in runtime: ChatRuntime) async -> Destination? {
         switch link {
-        case .app, .unknown, .importRepository, .invalidImport:
+        case .app, .petSettings, .unknown, .importRepository, .invalidImport:
             nil
         case let .conversation(id):
             await conversation(id, in: runtime).map(Destination.chat)
@@ -33,7 +33,7 @@ enum ChatLinkTarget {
         let title = switch link {
         case .conversation: String(localized: "Conversation Not Found")
         case .project: String(localized: "Project Not Found")
-        case .app, .chat, .importRepository, .invalidImport, .unknown: String(localized: "Link Not Recognized")
+        case .app, .petSettings, .chat, .importRepository, .invalidImport, .unknown: String(localized: "Link Not Recognized")
         }
         SPIndicator.present(title: title, preset: .error, haptic: .error)
     }

@@ -37,7 +37,7 @@ for module in ("LurosCore", "LurosProtocol"):
         # Swift 6 (the repository) allows a trailing comma; 5.10 does not.
         text = trailing.sub(r"\1\2", text)
         # Swift 6 infers the key-path overload; 5.10 needs the closure.
-        text = text.replace("octets.compactMap(\\.self)", "octets.compactMap { $0 }")
+        text = text.replace("compactMap(\\.self)", "compactMap { $0 }")
         destination = target / path.relative_to(source)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(text)

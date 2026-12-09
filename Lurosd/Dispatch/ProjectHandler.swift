@@ -16,7 +16,7 @@ enum ProjectHandler: DomainHandler {
             }
         }
         switch request.operation {
-        case .extensionList, .projectCreate, .projectCheck, .projectRename:
+        case .extensionList, .projectCreate, .projectCheck, .projectRename, .projectConfigureObfuscation:
             return await host.forward(request, to: .build)
         case .projectDelete:
             return await delete(request, host: host)

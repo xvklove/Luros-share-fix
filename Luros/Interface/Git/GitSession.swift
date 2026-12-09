@@ -318,6 +318,14 @@ final class GitSession {
         await reload()
     }
 
+    /// Settles the merge's conflicts by keeping this branch's side of every
+    /// one of them and committing the merge.
+    func keepOurs() async throws {
+        _ = try await LurosService.app.gitMergeKeepOurs(GitMergeKeepOursRequest(projectID: scopeID))
+        await reload()
+        await reloadCommits()
+    }
+
     func createTag(name: String, commit: String?, message: String?) async throws {
         _ = try await LurosService.app.gitTagCreate(GitTagCreateRequest(
             projectID: scopeID, name: name, commit: commit, message: message,
@@ -370,13 +378,48 @@ final class GitSession {
 
     /// Starts a pull; the page follows the task it answers with.
     func pull() async throws -> TaskHandle {
-        try await LurosService.app.gitPull(projectID: scopeID)
+        try await LurosService.app.gitPull(projectID: scopeID, strategy: .reconcile)
     }
 
     func push(branch: String, url: String? = nil) async throws -> TaskHandle {
         try await LurosService.app.gitPush(GitPushRequest(
             projectID: scopeID, branch: branch, url: url,
         ))
+    }
+
+    /// Reads the remote's branch and then replaces it with the local one, as
+    /// `git push --force-with-lease` does: the lease names the commit the
+    /// fetch just saw, so a commit that arrives between the read and the
+    /// push is refused with `remoteChanged` rather than lost. The remote
+    /// having no branch is a lease that cannot hold, so a push that would
+    /// make it is not forced.
+    func forcePush(branch: String, remote: String? = nil) async throws -> TaskHandle {
+        let fetched = try await LurosService.app.gitFetch(projectID: scopeID, remote: remote, branch: branch)
+        try await follow(fetched)
+        guard let encoded = lastResult?["comparison"],
+              let comparison = try? encoded.decode(GitBranchComparison.self)
+        else {
+            throw GitTaskError(message: String(localized: "The remote's branch could not be read."), reason: nil)
+        }
+        guard let remoteCommit = comparison.remote else {
+            throw GitTaskError(
+                message: String(localized: "The remote has no branch for \(branch) yet: push it without forcing."),
+                reason: nil,
+            )
+        }
+        return try await LurosService.app.gitPush(GitPushRequest(
+            projectID: scopeID,
+            remote: remote,
+            branch: branch,
+            forceWithLease: GitPushLease(expectedCommit: remoteCommit, localCommit: comparison.local),
+        ))
+    }
+
+    /// Fetches and then pushes again: what a push the remote refused because
+    /// it has commits of its own is followed by.
+    func pullThenPush(branch: String) async throws {
+        try await pullAndWait()
+        try await pushAndWait(branch: branch)
     }
 
     func initialise() async throws {
@@ -423,11 +466,17 @@ final class GitSession {
     /// A pull or push is a task: the page waits for the one it started, as
     /// the reference app's action pipeline does, rather than reading the
     /// repository before the work has run.
-    func pullAndWait() async throws {
+    /// A pull that takes the upstream's commits however it can: the page's
+    /// own, since a branch an automated commit has moved on is not a reason
+    /// to fail. Answers the `outcome` the pull reported.
+    @discardableResult
+    func pullAndWait() async throws -> GitPullOutcome {
         let handle = try await pull()
         try await follow(handle)
         await reload()
         await reloadCommits()
+        guard let raw = lastResult?["outcome"]?.stringValue else { return .fastForward }
+        return GitPullOutcome(rawValue: raw) ?? .fastForward
     }
 
     func pushAndWait(branch: String) async throws {
@@ -437,11 +486,19 @@ final class GitSession {
         await reloadCommits()
     }
 
-    /// Reads a task to its final state, throwing what it failed with.
+    /// Reads a task to its final state, throwing what it failed with. A
+    /// task that failed with a `reason` throws a `GitTaskError` carrying it,
+    /// so the page can offer the step that settles it rather than a sentence.
     func follow(_ handle: TaskHandle) async throws {
         var terminal: TaskState = .failed
         var message: String?
+        var reason: String?
+        var result: JSONValue?
         for try await event in LurosService.app.events(of: handle) {
+            if event.kind == "result", let payload = event.payload {
+                result = payload
+                continue
+            }
             guard event.kind == TaskEvent.stateKind else { continue }
             if let raw = event.payload?["state"]?.stringValue, let state = TaskState(rawValue: raw) {
                 terminal = state
@@ -449,11 +506,22 @@ final class GitSession {
             if let said = event.payload?["message"]?.stringValue, !said.isEmpty {
                 message = said
             }
+            if let named = event.payload?["reason"]?.stringValue, !named.isEmpty {
+                reason = named
+            }
         }
+        lastResult = result
         guard terminal == .succeeded else {
-            throw GitTaskError(message: message ?? String(localized: "The task did not finish."))
+            throw GitTaskError(
+                message: message ?? String(localized: "The task did not finish."),
+                reason: reason,
+            )
         }
     }
+
+    /// The last task's `result` payload, read by `follow`: a pull's outcome
+    /// and the paths its merge stopped on are here rather than in a sentence.
+    private(set) var lastResult: JSONValue?
 
     private func note(_ error: Error) {
         failure = error.readableMessage
@@ -520,6 +588,10 @@ final class GitSession {
 /// A task the Git page followed that ended without succeeding.
 struct GitTaskError: LocalizedError {
     let message: String
+    /// The task's own `reason`, for a caller that acts on what failed
+    /// (`notFastForward`, `rejected`, `remoteChanged`, `mergeConflicts`)
+    /// rather than on the sentence.
+    var reason: String?
     var errorDescription: String? { message }
 }
 

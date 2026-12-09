@@ -27,14 +27,15 @@ struct KeybagStatus: Equatable, Sendable {
 
     /// Why no passcode may be tried now, nil when one may: the device's own
     /// count, read again here before icli reads it, so that nothing is tried
-    /// while a single failure, anyone's, is on record.
+    /// once `DevicePasscode.failureCeiling` failures are on record — a count
+    /// a person's own mistypes can have left, and one not every device clears
+    /// when its owner unlocks it.
     var refusal: String? {
         guard let failedAttempts else {
             return "icli could not read how many failed passcode attempts the device has on record"
         }
-        if failedAttempts > 0 {
-            let count = failedAttempts == 1 ? "one failed passcode attempt" : "\(failedAttempts) failed passcode attempts"
-            return "the device has \(count) on record; a person unlocks it with its passcode, which clears the count"
+        if failedAttempts >= DevicePasscode.failureCeiling {
+            return "the device has \(failedAttempts) failed passcode attempts on record and Luros stops at \(DevicePasscode.failureCeiling); unlock it with its passcode before trying again"
         }
         if backoffSeconds > 0 {
             return "the device is delaying passcode entry for \(backoffSeconds) s"
@@ -153,8 +154,9 @@ enum KeybagFailure: Error, Equatable {
 /// `forgetRejected` throw is a `KeybagFailure`.
 protocol PasscodeKeybag: Sendable {
     func status() throws -> KeybagStatus
-    /// One attempt with `passcode`, under `DevicePasscode.maximumFailures`.
+    /// One attempt with `passcode`, under the `maximumFailures` icli is given
+    /// (`DevicePasscode.maximumFailures` for the count Luros just read).
     /// Never throws: whatever happened is in the answer.
-    func unlock(passcode: String) -> UnlockAnswer
+    func unlock(passcode: String, maximumFailures: Int) -> UnlockAnswer
     func forgetRejected() throws
 }

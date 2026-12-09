@@ -1005,7 +1005,7 @@ struct AccountDeskTests {
 
         // With nothing stored, a new id in kwwk's format.
         let fresh = KimiIdentity.identity(recordedIn: nil).deviceId
-        #expect(fresh.count == 32 && fresh.allSatisfy(\.isHexDigit) && fresh == fresh.lowercased())
+        #expect(fresh.count == 32 && fresh.allSatisfy { $0.isHexDigit } && fresh == fresh.lowercased())
     }
 
     /// A page the flow polls the provider for (Cursor, Qoder, WorkBuddy,
@@ -1128,5 +1128,56 @@ struct AccountDeskTests {
         let ids = Set(AgentProvider.allCases.flatMap { KimiIdentity.refreshers(for: $0.storeID).map(\.id) })
         #expect(ids.isSuperset(of: OAuthSubscriptions.refreshedIds))
         #expect(ids.contains("devin"))
+    }
+
+    @Test
+    func `multiple Antigravity accounts isolate labels, enabled models, and resolved credentials`() async throws {
+        let first = OAuthCredentials(
+            access: "ag-access-1",
+            refresh: "ag-refresh-1",
+            expires: .max,
+            extras: ["projectId": .string("proj-1"), "email": .string("free@example.com")],
+        )
+        let second = OAuthCredentials(
+            access: "ag-access-2",
+            refresh: "ag-refresh-2",
+            expires: .max,
+            extras: ["projectId": .string("proj-2"), "email": .string("ultra@example.com")],
+        )
+        let store = DeliveredCredentialSource([
+            "antigravity": first,
+            "antigravity#2": second,
+        ])
+        let desk = AccountDesk(store: store, login: Self.neverCalled, listener: Self.silent, verifyKey: { _, _, _ in })
+        let narrow = await desk.list(
+            extraModels: [
+                AgentProvider.antigravity.rawValue: ["gemini-4-hydrogen"],
+                "antigravity#2": ["gemini-4-carbon", "gemini-4-neon"],
+            ],
+            onlyExtraModels: true,
+        ).accounts.filter { $0.provider == .antigravity }
+
+        #expect(narrow.map(\.storeID) == ["antigravity", "antigravity#2"])
+        #expect(narrow.map(\.account) == ["free@example.com", "ultra@example.com"])
+        #expect(narrow.map(\.models) == [["gemini-4-hydrogen"], ["gemini-4-carbon", "gemini-4-neon"]])
+        #expect(narrow.map(\.poolID) == ["oauth:antigravity", "oauth:antigravity#2"])
+
+        let resolved1 = try #require(try await ProviderRegistration.resolve(
+            storeID: "antigravity",
+            manager: OAuthManager(source: store),
+        ))
+        let resolved2 = try #require(try await ProviderRegistration.resolve(
+            storeID: "antigravity#2",
+            manager: OAuthManager(source: store),
+        ))
+        let auth1 = try #require(try await resolved1.authResolver?(resolved1.model, nil))
+        let auth2 = try #require(try await resolved2.authResolver?(resolved2.model, nil))
+        #expect(auth1.token == "ag-access-1")
+        #expect(auth1.metadata["projectId"] == .string("proj-1"))
+        #expect(auth2.token == "ag-access-2")
+        #expect(auth2.metadata["projectId"] == .string("proj-2"))
+
+        #expect(try AgentWorker.provider(provider: .antigravity, model: "gemini-4-carbon", accountID: "antigravity#2")
+            == .stored(storeID: "antigravity#2", model: "gemini-4-carbon"))
     }
 }

@@ -41,6 +41,8 @@ struct FailureReasonTests {
     @Test
     func `what the provider answered is read by its status`() {
         #expect(FailureReason.of(Self.status(401), hasRoute: true) == .authentication)
+        #expect(FailureReason.of(Self.status(403, "Antigravity: [VALIDATION_REQUIRED] Verify your account to continue."), hasRoute: true) == .accessDenied)
+        #expect(FailureReason.of(Self.status(403, "This account does not have access to this model."), hasRoute: true) == .accessDenied)
         #expect(FailureReason.of(Self.status(402), hasRoute: true) == .quota)
         #expect(FailureReason.of(Self.status(429), hasRoute: true) == .rateLimit)
         #expect(FailureReason.of(Self.status(503), hasRoute: true) == .server)

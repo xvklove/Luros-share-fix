@@ -77,6 +77,10 @@ public final class BuildWorker: @unchecked Sendable {
             return await WorkerMain.serve(ProjectRenameRequest.self, request) {
                 try ProjectMetadata.rename($0, in: dataFolder)
             }
+        case .projectConfigureObfuscation:
+            return await WorkerMain.serve(ProjectConfigureObfuscationRequest.self, request) {
+                try ProjectMetadata.obfuscation($0, in: dataFolder)
+            }
         case .projectDelete:
             return await WorkerMain.serve(ProjectDeleteRequest.self, request) {
                 try ProjectDeletion.delete($0, in: dataFolder)

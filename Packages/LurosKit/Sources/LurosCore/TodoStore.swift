@@ -100,7 +100,12 @@ public struct TodoStore: Sendable {
     /// read. A panel with no list and a panel that cannot read one draw the
     /// same way, and the next write makes the file right again.
     public func list(for sessionID: String) -> TodoList {
-        (try? read().lists[sessionID]) ?? TodoList()
+        (try? readList(for: sessionID)) ?? TodoList()
+    }
+
+    /// Reads a list without hiding I/O or decoding errors from a cache.
+    public func readList(for sessionID: String) throws -> TodoList {
+        try read().lists[sessionID] ?? TodoList()
     }
 
     /// Replaces `sessionID`'s list.
@@ -140,9 +145,12 @@ public struct TodoStore: Sendable {
     }
 
     private func read() throws -> Contents {
-        guard FileManager.default.fileExists(atPath: file.path) else { return Contents(lists: [:]) }
-        let data = try Data(contentsOf: file)
-        return try JSONDecoder().decode(Contents.self, from: data)
+        do {
+            let data = try Data(contentsOf: file)
+            return try JSONDecoder().decode(Contents.self, from: data)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return Contents(lists: [:])
+        }
     }
 
     private func save(_ contents: Contents) throws {

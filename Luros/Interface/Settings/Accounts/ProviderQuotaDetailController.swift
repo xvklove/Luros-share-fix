@@ -1,3 +1,4 @@
+import AlertController
 import LurosProtocol
 import SnapKit
 import SPIndicator
@@ -15,21 +16,63 @@ final class ProviderQuotaDetailController: TableController {
         case management
     }
 
-    private enum Row: Hashable {
+    private enum RowID: Hashable {
         case status
         case plan
         case source
         case updatedAt
         case cooldown
         case errorSummary
-        case balance(AgentQuotaBalance)
-        case window(AgentQuotaWindow)
+        case noQuotaData
+        case balance(String, Int)
+        case window(String, Int)
         case refresh
         case openBilling
         case editAccount
+        case renameAccount
         case models
         case modelParameters
         case signOut
+    }
+
+    private enum Row: Equatable {
+        case status(String)
+        case plan(String)
+        case source(String)
+        case updatedAt(String)
+        case cooldown(String)
+        case errorSummary(String)
+        case noQuotaData
+        case balance(AgentQuotaBalance, occurrence: Int)
+        case window(AgentQuotaWindow, occurrence: Int)
+        case refresh(Bool)
+        case openBilling
+        case editAccount(Bool)
+        case renameAccount(String)
+        case models
+        case modelParameters
+        case signOut
+
+        var id: RowID {
+            switch self {
+            case .status: .status
+            case .plan: .plan
+            case .source: .source
+            case .updatedAt: .updatedAt
+            case .cooldown: .cooldown
+            case .errorSummary: .errorSummary
+            case .noQuotaData: .noQuotaData
+            case let .balance(balance, occurrence): .balance(balance.id, occurrence)
+            case let .window(window, occurrence): .window(window.id, occurrence)
+            case .refresh: .refresh
+            case .openBilling: .openBilling
+            case .editAccount: .editAccount
+            case .renameAccount: .renameAccount
+            case .models: .models
+            case .modelParameters: .modelParameters
+            case .signOut: .signOut
+            }
+        }
     }
 
     private var account: AgentAccount
@@ -38,9 +81,9 @@ final class ProviderQuotaDetailController: TableController {
     private var loader: Task<Void, Never>?
     @objc private dynamic var refreshing = false
 
-    private lazy var dataSource = TableDataSource<Section, Row, Row>(
+    private lazy var dataSource = TableDataSource<Section, RowID, Row>(
         tableView: tableView,
-        identifier: { $0 },
+        identifier: \.id,
     ) { [weak self] _, _, row in
         self?.cell(for: row)
     }
@@ -62,12 +105,19 @@ final class ProviderQuotaDetailController: TableController {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         loader?.cancel()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = account.provider.displayName
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(luros_accountNamesChanged),
+            name: .accountNamesChanged,
+            object: nil,
+        )
+        title = AccountNames.title(for: account)
         navigationItem.backButtonDisplayMode = .minimal
         navigationItem.largeTitleDisplayMode = .never
         tableView.rowHeight = UITableView.automaticDimension
@@ -199,37 +249,58 @@ final class ProviderQuotaDetailController: TableController {
 
     @objc(luros_updateRefreshControls) private dynamic func updateRefreshControls() {
         navigationItem.rightBarButtonItem?.isEnabled = !refreshing
+        rebuildSections()
     }
 
     @objc(luros_rebuildSections) private dynamic func rebuildSections() {
         var sections: [(Section, [Row])] = []
 
-        var overviewRows: [Row] = [.status]
+        let statusText = snapshot.map { QuotaFormatting.statusText(for: $0.status) } ?? String(localized: "Signed In")
+        let sourceText = snapshot.map(QuotaFormatting.sourceText(for:)) ?? String(localized: "Cached")
+        var overviewRows: [Row] = [.status(statusText)]
         if let plan = snapshot?.planName, !plan.isEmpty {
-            overviewRows.append(.plan)
+            overviewRows.append(.plan(plan))
         }
-        overviewRows.append(.source)
-        if snapshot?.updatedAt != nil {
-            overviewRows.append(.updatedAt)
+        overviewRows.append(.source(sourceText))
+        if let updatedAt = snapshot?.updatedAt {
+            overviewRows.append(.updatedAt(updatedAt.formatted(date: .abbreviated, time: .shortened)))
         }
         if let next = snapshot?.circuitBrokenUntil ?? snapshot?.cooldownUntil, next > Date() {
-            overviewRows.append(.cooldown)
+            overviewRows.append(.cooldown(next.formatted(date: .abbreviated, time: .shortened)))
         }
         if let err = snapshot?.errorSummary, !err.isEmpty {
-            overviewRows.append(.errorSummary)
+            overviewRows.append(.errorSummary(err))
+        }
+        if let snapshot,
+           snapshot.status == .available,
+           snapshot.kind != .billingLink,
+           snapshot.balances.isEmpty,
+           snapshot.windows.isEmpty
+        {
+            overviewRows.append(.noQuotaData)
         }
         sections.append((.overview, overviewRows))
 
         if let balances = snapshot?.balances, !balances.isEmpty {
-            sections.append((.balances, balances.map(Row.balance)))
+            var occurrences: [String: Int] = [:]
+            sections.append((.balances, balances.map { balance in
+                let occurrence = occurrences[balance.id, default: 0]
+                occurrences[balance.id] = occurrence + 1
+                return .balance(balance, occurrence: occurrence)
+            }))
         }
         if let windows = snapshot?.windows, !windows.isEmpty {
-            sections.append((.windows, windows.map(Row.window)))
+            var occurrences: [String: Int] = [:]
+            sections.append((.windows, windows.map { window in
+                let occurrence = occurrences[window.id, default: 0]
+                occurrences[window.id] = occurrence + 1
+                return .window(window, occurrence: occurrence)
+            }))
         }
 
         var actionRows: [Row] = []
         if snapshot?.kind != .billingLink {
-            actionRows.append(.refresh)
+            actionRows.append(.refresh(refreshing))
         }
         if snapshot?.billingURL != nil || QuotaBillingLinksHelper.url(for: account.provider) != nil {
             actionRows.append(.openBilling)
@@ -238,49 +309,67 @@ final class ProviderQuotaDetailController: TableController {
             sections.append((.actions, actionRows))
         }
 
-        sections.append((.management, [.editAccount, .models, .modelParameters, .signOut]))
-        dataSource.update(sections, reconfigure: true)
+        let customName = AccountNames.customName(for: account.provider, storeID: account.storeID) ?? String(localized: "Not Set")
+        sections.append((.management, [
+            .renameAccount(customName),
+            .editAccount(account.isAPIKeyAccount),
+            .models,
+            .modelParameters,
+            .signOut,
+        ]))
+        dataSource.update(sections)
+    }
+
+    @objc private dynamic func luros_accountNamesChanged() {
+        title = AccountNames.title(for: account)
+        rebuildSections()
     }
 
     private func cell(for row: Row) -> UITableViewCell {
         switch row {
-        case .status:
-            let value = snapshot.map { QuotaFormatting.statusText(for: $0.status) } ?? String(localized: "Signed In")
+        case let .status(value):
             return valueCell(title: String(localized: "Status"), value: value)
-        case .plan:
-            return valueCell(title: String(localized: "Plan"), value: snapshot?.planName ?? "")
-        case .source:
-            let value = snapshot.map(QuotaFormatting.sourceText(for:)) ?? String(localized: "Cached")
+        case let .plan(value):
+            return valueCell(title: String(localized: "Plan"), value: value)
+        case let .source(value):
             return valueCell(title: String(localized: "Source"), value: value)
-        case .updatedAt:
-            let dateText = snapshot?.updatedAt?.formatted(date: .abbreviated, time: .shortened) ?? ""
+        case let .updatedAt(dateText):
             return valueCell(title: String(localized: "Updated"), value: dateText)
-        case .cooldown:
-            let target = snapshot?.circuitBrokenUntil ?? snapshot?.cooldownUntil ?? Date()
+        case let .cooldown(dateText):
             return valueCell(
                 title: String(localized: "Next Automatic Check"),
-                value: target.formatted(date: .abbreviated, time: .shortened),
+                value: dateText,
             )
-        case .errorSummary:
+        case let .errorSummary(summary):
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             var content = UIListContentConfiguration.explanatoryCell()
             content.text = String(localized: "Last Error")
-            content.secondaryText = snapshot?.errorSummary
+            content.secondaryText = summary
             content.secondaryTextProperties.color = .systemOrange
             content.secondaryTextProperties.numberOfLines = 0
             cell.contentConfiguration = content
             cell.selectionStyle = .none
             return cell
-        case let .balance(balance):
+        case .noQuotaData:
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            var content = UIListContentConfiguration.explanatoryCell()
+            content.text = String(localized: "No Usage Data Reported")
+            content.secondaryText = String(localized: "This plan did not report any active usage windows or credit balances.")
+            content.secondaryTextProperties.color = .secondaryLabel
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.contentConfiguration = content
+            cell.selectionStyle = .none
+            return cell
+        case let .balance(balance, _):
             return balanceCell(balance)
-        case let .window(window):
+        case let .window(window, _):
             return QuotaWindowCell(window: window)
-        case .refresh:
+        case let .refresh(isRefreshing):
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             var content = cell.defaultContentConfiguration()
-            content.text = refreshing ? String(localized: "Refreshing…") : String(localized: "Refresh Quota")
+            content.text = isRefreshing ? String(localized: "Refreshing…") : String(localized: "Refresh Quota")
             content.image = UIImage(systemName: "arrow.clockwise")
-            content.textProperties.color = refreshing ? .secondaryLabel : .tintColor
+            content.textProperties.color = isRefreshing ? .secondaryLabel : .tintColor
             cell.contentConfiguration = content
             cell.accessibilityTraits.insert(.button)
             return cell
@@ -293,11 +382,21 @@ final class ProviderQuotaDetailController: TableController {
             cell.contentConfiguration = content
             cell.accessibilityTraits.insert(.button)
             return cell
-        case .editAccount:
+        case let .renameAccount(customName):
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            var content = cell.defaultContentConfiguration()
+            content.text = String(localized: "Account Name")
+            content.image = UIImage(systemName: "tag")
+            content.secondaryText = customName
+            content.secondaryTextProperties.color = .secondaryLabel
+            cell.contentConfiguration = content
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        case let .editAccount(isAPIKey):
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             var content = cell.defaultContentConfiguration()
-            content.text = account.isAPIKeyAccount ? String(localized: "Edit Configuration") : String(localized: "Sign In Again")
-            content.image = UIImage(systemName: account.isAPIKeyAccount ? "pencil" : "arrow.clockwise")
+            content.text = isAPIKey ? String(localized: "Edit Configuration") : String(localized: "Sign In Again")
+            content.image = UIImage(systemName: isAPIKey ? "pencil" : "arrow.clockwise")
             cell.contentConfiguration = content
             cell.accessoryType = .disclosureIndicator
             return cell
@@ -379,7 +478,7 @@ final class ProviderQuotaDetailController: TableController {
     override func tableView(_: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
         guard let row = dataSource.value(at: indexPath) else { return false }
         switch row {
-        case .refresh, .openBilling, .editAccount, .models, .modelParameters, .signOut:
+        case .refresh, .openBilling, .renameAccount, .editAccount, .models, .modelParameters, .signOut:
             return true
         default:
             return false
@@ -396,6 +495,21 @@ final class ProviderQuotaDetailController: TableController {
             if let url = snapshot?.billingURL ?? QuotaBillingLinksHelper.url(for: account.provider) {
                 UIApplication.shared.open(url)
             }
+        case .renameAccount:
+            let alert = AlertInputViewController(
+                title: "Rename Account",
+                message: "Enter a custom name for this account, or leave it empty to use the default name.",
+                placeholder: "Account Name",
+                text: AccountNames.customName(for: account.provider, storeID: account.storeID) ?? "",
+                doneButtonText: "Rename",
+            ) { [weak self] name in
+                guard let self else { return }
+                AccountNames.save(name, for: account.provider, storeID: account.storeID)
+                title = AccountNames.title(for: account)
+                rebuildSections()
+                onAccountsChanged()
+            }
+            present(alert, animated: true)
         case .editAccount:
             let page = ProviderLoginController(account: account)
             page.onFinish = { [weak self] in
@@ -417,7 +531,8 @@ final class ProviderQuotaDetailController: TableController {
 
     @objc(luros_confirmSignOut) private dynamic func confirmSignOut() {
         let provider = account.provider
-        let name = provider.kind == .openAICompatible ? account.account ?? provider.displayName : provider.displayName
+        let name = AccountNames.customName(for: provider, storeID: account.storeID)
+            ?? (provider.kind == .openAICompatible ? account.account ?? provider.displayName : provider.displayName)
         presentConfirmation(
             title: "Sign Out of \(name)?",
             message: "Agent sessions that use it stop working until you sign in again.",
@@ -430,10 +545,12 @@ final class ProviderQuotaDetailController: TableController {
 
     @objc(luros_performSignOut) private dynamic func performSignOut() {
         let provider = account.provider
+        let accountID = account.storeID
         Task { [weak self] in
             do {
-                try await LurosService.app.agentSignOut(provider: provider)
-                EnabledModels.remove(for: provider)
+                try await LurosService.app.agentSignOut(provider: provider, accountID: accountID)
+                EnabledModels.remove(for: provider, storeID: accountID)
+                AccountNames.remove(for: provider, storeID: accountID)
                 guard let self else { return }
                 onAccountsChanged()
                 navigationController?.popViewController(animated: true)

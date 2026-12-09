@@ -39,7 +39,14 @@ enum Preferences {
 
     struct DefaultModelSelection: Equatable {
         let provider: AgentProvider
+        let accountID: String?
         let model: String
+
+        init(provider: AgentProvider, accountID: String? = nil, model: String) {
+            self.provider = provider
+            self.accountID = accountID
+            self.model = model
+        }
     }
 
     /// The model defaults used by agent operations. An unset value means that
@@ -52,17 +59,24 @@ enum Preferences {
                   let model = defaults.string(forKey: modelKey(kind)),
                   !model.isEmpty
             else { return nil }
-            return DefaultModelSelection(provider: provider, model: model)
+            let accountID = defaults.string(forKey: accountKey(kind))
+            return DefaultModelSelection(provider: provider, accountID: accountID, model: model)
         }
 
         static func save(_ selection: DefaultModelSelection, for kind: DefaultModelKind, defaults: UserDefaults = .standard) {
             defaults.set(selection.provider.rawValue, forKey: providerKey(kind))
+            if let accountID = selection.accountID, !accountID.isEmpty {
+                defaults.set(accountID, forKey: accountKey(kind))
+            } else {
+                defaults.removeObject(forKey: accountKey(kind))
+            }
             defaults.set(selection.model, forKey: modelKey(kind))
             NotificationCenter.default.post(name: changed, object: kind)
         }
 
         static func remove(for kind: DefaultModelKind, defaults: UserDefaults = .standard) {
             defaults.removeObject(forKey: providerKey(kind))
+            defaults.removeObject(forKey: accountKey(kind))
             defaults.removeObject(forKey: modelKey(kind))
             NotificationCenter.default.post(name: changed, object: kind)
         }
@@ -71,7 +85,8 @@ enum Preferences {
             guard let selection = selection(for: kind, defaults: defaults) else {
                 return kind.followingTitle
             }
-            return "\(selection.provider.displayName) · \(selection.model)"
+            let accountTitle = AccountNames.title(for: selection.provider, storeID: selection.accountID, defaults: defaults)
+            return "\(accountTitle) · \(selection.model)"
         }
 
         static var summary: String {
@@ -83,7 +98,7 @@ enum Preferences {
         static var wire: AgentModelDefaults {
             func convert(_ kind: DefaultModelKind) -> AgentModelSelection? {
                 guard let value = selection(for: kind) else { return nil }
-                return AgentModelSelection(provider: value.provider, model: value.model)
+                return AgentModelSelection(provider: value.provider, model: value.model, accountID: value.accountID)
             }
             return AgentModelDefaults(
                 promptRewrite: convert(.promptRewrite),
@@ -97,6 +112,10 @@ enum Preferences {
 
         private static func providerKey(_ kind: DefaultModelKind) -> String {
             "agent.defaultModel.\(kind.rawValue).provider"
+        }
+
+        private static func accountKey(_ kind: DefaultModelKind) -> String {
+            "agent.defaultModel.\(kind.rawValue).accountID"
         }
 
         private static func modelKey(_ kind: DefaultModelKind) -> String {

@@ -40,6 +40,10 @@
       "sha256": "e0938121c0554985fe17196ac38fc590d149268e9c46e0c0e7a2eae1354fae71",
       "license": "GPL-2.0 WITH linking exception; bundled xdiff LGPL-2.1-or-later; zlib, ISC, BSD and MIT for the rest of COPYING"
     },
+    "vendored/obfusheader": {
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "license": "Apache-2.0"
+    },
     "cstb/LICENSE": {
       "sha256": "bebfe904b14301657e4e5d655c811d51fd31b97c455b9cc2d8600d6bac6cff63",
       "license": "MIT or Public Domain (stb)"
@@ -159,6 +163,10 @@
     "vendored/TreeSitterLanguages": {
       "sha256": "b34c869efe68c5082708d220ec01e7a4531a92b4ab96bf50b7b1e323bdea53c2",
       "license": "MIT"
+    },
+    "vendored/ark-pixel-font": {
+      "sha256": "3ab41567e68e3988ba1ef16dd2644eca95ca5648ea12e7d46e6287fc0bbe5aee",
+      "license": "OFL-1.1"
     },
     "vendored/font-asana-math": {
       "sha256": "76de319e911f93b7f7620fa4ab81f28735961dd5543824050cd8e59821938828",

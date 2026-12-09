@@ -60,14 +60,23 @@ public struct SkillProblem: Sendable, Hashable, CustomStringConvertible {
 /// `<available_skills>` does; the body is read on demand with `luros_skill_read`,
 /// since the file tools cannot read outside the project.
 public enum SkillCatalog {
+    /// kwwk still emits a warning for descriptions over 1,024 characters, even
+    /// though it still loads the skill. Luros imposes no description length
+    /// limit, so that diagnostic is ignored.
+    static func isIgnoredDiagnostic(_ diagnostic: SkillDiagnostic) -> Bool {
+        diagnostic.code == .invalidMetadata && diagnostic.message.hasPrefix("description exceeds ")
+    }
+
     public static func load(userDirectory: URL) -> (skills: [SkillDocument], diagnostics: [SkillProblem]) {
         var skills = BuiltInSkills.all
         var names = Set(skills.map(\.name))
         let loaded = loadFolder(userDirectory)
         let userRoot = userDirectory.standardizedFileURL.path
-        var diagnostics = loaded.diagnostics.map {
-            SkillProblem(path: $0.path, location: location(of: $0.path, in: userRoot), message: $0.message)
-        }
+        var diagnostics = loaded.diagnostics
+            .filter { !Self.isIgnoredDiagnostic($0) }
+            .map {
+                SkillProblem(path: $0.path, location: location(of: $0.path, in: userRoot), message: $0.message)
+            }
         for skill in loaded.skills where !skill.disableModelInvocation {
             // A built-in name is not overridden by a file.
             guard names.insert(skill.name).inserted else {

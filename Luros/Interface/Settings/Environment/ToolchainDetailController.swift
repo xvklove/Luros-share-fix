@@ -217,6 +217,7 @@ final class ToolchainDetailController: TableController {
             let passed = tests.filter(\.passed).count
             content.text = String(localized: "Self-Tests")
             content.secondaryText = String(localized: "\(passed) of \(tests.count) Passed")
+            content.leadingGlyph(.selfTest)
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
         }

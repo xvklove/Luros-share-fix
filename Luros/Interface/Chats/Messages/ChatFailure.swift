@@ -34,6 +34,7 @@ struct ChatFailure: Hashable {
         case .network: String(localized: "Unable to Reach Model Provider")
         case .timeout: String(localized: "Request Timed Out")
         case .authentication: String(localized: "Sign-In Not Accepted")
+        case .accessDenied: String(localized: "Model Access Denied")
         case .quota: String(localized: "Usage Limit Reached")
         case .rateLimit: String(localized: "Too Many Requests")
         case .server: String(localized: "Model Provider Error")

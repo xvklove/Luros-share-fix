@@ -50,9 +50,11 @@ final class ChatMessageRow: ListRowView {
     var spokenElement: UIView { label }
     private let markdownView = ChatMarkdownView()
     private var markdownText: String?
-    /// The document height this row last published, for a reply still being
-    /// written (`publishStreamingHeight`).
-    private var publishedDocumentHeight: CGFloat = 0
+    private var requestedMarkdown: MarkdownContent?
+    /// The height of the last applied document at its layout width.
+    private var publishedDocumentHeight: CGSize?
+    /// The list used the last drawn height while the next document was pending.
+    private var estimatedDocumentHeight: CGSize?
     /// A streaming reply was laid out at a new height: the list measures this
     /// row again instead of laying the whole document out itself.
     var onDocumentHeightChange: (() -> Void)?
@@ -132,6 +134,7 @@ final class ChatMessageRow: ListRowView {
         label.isAccessibilityElement = true
         addSubview(label)
         addSubview(markdownView)
+        markdownView.onDocumentApplied = { [weak self] in self?.setNeedsLayout() }
         markdownView.linkHandler = { [weak self] link, _, _ in
             let url: URL? = switch link {
             case let .url(value): value
@@ -183,7 +186,9 @@ final class ChatMessageRow: ListRowView {
         markdownView.isStreaming = false
         markdownView.streamIdentity = nil
         markdownText = nil
-        publishedDocumentHeight = 0
+        requestedMarkdown = nil
+        publishedDocumentHeight = nil
+        estimatedDocumentHeight = nil
         onDocumentHeightChange = nil
         attachments = []
         attachmentsView.show([], trailing: false, animated: false)
@@ -197,17 +202,20 @@ final class ChatMessageRow: ListRowView {
 
     func show(_ message: ChatMessage, isStreaming: Bool = false) {
         let isSameMessage = shownID == message.id
-        if !isSameMessage {
-            publishedDocumentHeight = 0
+        if !isSameMessage || message.text.isEmpty {
+            publishedDocumentHeight = nil
+            estimatedDocumentHeight = nil
         }
         isUser = message.role == .user
-        let textSize = Self.font.pointSize
-        if shownText != message.text || shownTextSize != textSize {
-            shownText = message.text
-            shownTextSize = textSize
-            label.attributedText = Self.attributedText(message.text)
+        if isUser {
+            let textSize = Self.font.pointSize
+            if shownText != message.text || shownTextSize != textSize {
+                shownText = message.text
+                shownTextSize = textSize
+                label.attributedText = Self.attributedText(message.text)
+            }
+            label.accessibilityLabel = message.text
         }
-        label.accessibilityLabel = message.text
         // A message the run has not taken yet waits faded, and settles in
         // place once it does.
         let waiting = isUser && message.isQueued
@@ -250,13 +258,15 @@ final class ChatMessageRow: ListRowView {
             }
             if firstFill || markdownText != message.text {
                 ChatPerformance.measure("markdown") {
+                    let content = ChatRowHeights.document(id: message.id, text: message.text, theme: markdownView.theme)
+                    requestedMarkdown = content
+                    markdownText = message.text
                     if firstFill || !markdownView.isStreaming {
-                        markdownView.setMarkdown(message.text)
+                        markdownView.setContentImmediately(content)
                     } else {
-                        markdownView.setContent(MarkdownContent(markdown: message.text, theme: markdownView.theme))
+                        markdownView.setContent(content)
                     }
                 }
-                markdownText = message.text
             }
             if finishesStreamWhenStill, !markdownView.streamLabel.isAnimating {
                 finishStream()
@@ -280,7 +290,7 @@ final class ChatMessageRow: ListRowView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let content = bounds.inset(by: Self.insets(for: bounds.width))
-        let hasText = label.attributedText.length > 0
+        let hasText = isUser ? label.attributedText.length > 0 : markdownText?.isEmpty == false
         let available = Self.textWidth(for: bounds.width, user: true)
         // The label measures itself as `height(for:)` measures it.
         let textSize = isUser && hasText ? label.sizeThatFits(CGSize(width: available, height: 0)) : nil
@@ -338,7 +348,7 @@ final class ChatMessageRow: ListRowView {
             let textHeight = hasText ? max(0, content.height - attachmentHeight - gap - footerHeight) : 0
             markdownView.frame = CGRect(x: content.minX, y: content.minY, width: content.width, height: textHeight)
             markdownView.trackedScrollView = superview as? UIScrollView
-            publishStreamingHeight()
+            publishDocumentHeight()
             attachmentsView.frame = CGRect(
                 x: content.minX,
                 y: content.minY + textHeight + gap,
@@ -358,22 +368,48 @@ final class ChatMessageRow: ListRowView {
         }
     }
 
-    /// A reply still being written: the height its document takes is the one
-    /// the view just laid out, kept where the list reads a row's height from
-    /// (`ChatRowHeights`) so the whole text is not parsed a second time on the
-    /// frame's path. Only a height that moved by half a point or more asks the
-    /// list to measure again, so a steady stream does not invalidate itself.
-    private func publishStreamingHeight() {
-        guard markdownView.isStreaming, markdownView.bounds.width > 1,
-              let text = markdownText, let id = shownID
+    /// Publish the exact version the renderer applied. The next chunk can be
+    /// waiting in the renderer even after the list receives its new text.
+    private func publishDocumentHeight() {
+        let width = markdownView.bounds.width
+        guard width > 1, let text = markdownText, !text.isEmpty, let id = shownID,
+              markdownView.content === requestedMarkdown
         else { return }
-        let document = ChatPerformance.measure("document") {
-            markdownView.boundingSize(for: markdownView.bounds.width).height
+        let height: CGFloat
+        if let cached = ChatRowHeights.height(id: id, text: text, width: width) {
+            height = cached
+        } else {
+            height = ChatPerformance.measure("document") {
+                markdownView.boundingSize(for: width).height
+            }
+            guard height.isFinite, height >= 0 else { return }
+            ChatRowHeights.store(height, id: id, text: text, width: width)
         }
-        ChatRowHeights.store(document, id: id, text: text, width: markdownView.bounds.width)
-        guard abs(document - publishedDocumentHeight) > 0.5 else { return }
-        publishedDocumentHeight = document
+        publishedDocumentHeight = CGSize(width: width, height: height)
+        if let estimate = estimatedDocumentHeight {
+            estimatedDocumentHeight = nil
+            if estimate.width == width, ceil(estimate.height) != ceil(height) {
+                onDocumentHeightChange?()
+            }
+        }
+    }
+
+    /// A row recycled before its pending document arrives must not leave an
+    /// estimated height behind in the list's layout cache.
+    @objc dynamic func discardEstimatedHeight() {
+        guard estimatedDocumentHeight != nil else { return }
+        estimatedDocumentHeight = nil
         onDocumentHeightChange?()
+    }
+
+    /// While the reader scrolls, reuse the displayed height until the latest
+    /// document is applied. Cold rows and new widths still measure exactly.
+    private func liveDocumentHeight(for message: ChatMessage, width: CGFloat) -> CGFloat? {
+        guard shownID == message.id, markdownView.isStreaming,
+              let measurement = publishedDocumentHeight, measurement.width == width
+        else { return nil }
+        estimatedDocumentHeight = measurement
+        return measurement.height
     }
 
     static func height(
@@ -381,6 +417,7 @@ final class ChatMessageRow: ListRowView {
         width: CGFloat,
         maximumAttachmentHeight: CGFloat,
         displayScale: CGFloat,
+        mountedRow: ChatMessageRow?,
     ) -> CGFloat {
         let user = message.role == .user
         let available = textWidth(for: width, user: user)
@@ -391,11 +428,15 @@ final class ChatMessageRow: ListRowView {
         } else if let userTextSize {
             textHeight = ceil(userTextSize.height) + textPadding * 2
         } else if let document = ChatRowHeights.height(id: message.id, text: message.text, width: available) {
-            // Laid out by the view that draws it, at the pace that view keeps.
             textHeight = ceil(document)
+        } else if let current = mountedRow?.liveDocumentHeight(for: message, width: available) {
+            textHeight = ceil(current)
         } else {
             let document = ChatPerformance.measure("height") { () -> CGFloat in
-                sizingMarkdown.setMarkdown(message.text)
+                let content = ChatRowHeights.document(id: message.id, text: message.text, theme: sizingMarkdown.theme)
+                if sizingMarkdown.content !== content {
+                    sizingMarkdown.setContentImmediately(content)
+                }
                 return sizingMarkdown.boundingSize(for: available).height
             }
             ChatRowHeights.store(document, id: message.id, text: message.text, width: available)
@@ -448,7 +489,16 @@ final class ChatMessageRow: ListRowView {
     }
 
     private static func attributedText(_ text: String) -> NSAttributedString {
-        NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label])
+        let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label])
+        // A message that names a command says so, in the colour the box it was
+        // written in used: the `/name` only, and only when the name is one the
+        // app knows — a message about `/private/var` is an ordinary message.
+        guard let command = ComposerCommandTable.shared.leading(in: text),
+              command.nameRange.location + command.nameRange.length <= string.length
+        else { return string }
+        let styled = NSMutableAttributedString(attributedString: string)
+        styled.addAttributes(ComposerCommandStyle.attributes(font: font), range: command.nameRange)
+        return styled
     }
 
     private static var font: UIFont {

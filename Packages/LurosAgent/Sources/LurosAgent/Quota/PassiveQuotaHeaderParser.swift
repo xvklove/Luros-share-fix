@@ -50,11 +50,11 @@ public enum PassiveQuotaHeaderParser {
             headers.map { ($0.key.lowercased(), $0.value.trimmingCharacters(in: .whitespacesAndNewlines)) },
             uniquingKeysWith: { _, latest in latest },
         )
-        switch storeID {
+        switch AccountIDs.base(of: storeID) {
         case CredentialProviderID.anthropicOAuth:
-            return parseAnthropic(statusCode: statusCode, headers: normalized, now: now)
+            return parseAnthropic(storeID: storeID, statusCode: statusCode, headers: normalized, now: now)
         case "openai-codex":
-            return parseCodex(statusCode: statusCode, headers: normalized, now: now)
+            return parseCodex(storeID: storeID, statusCode: statusCode, headers: normalized, now: now)
         default:
             return nil
         }
@@ -63,6 +63,7 @@ public enum PassiveQuotaHeaderParser {
     // MARK: - Anthropic (`anthropic-ratelimit-unified-*`)
 
     private static func parseAnthropic(
+        storeID: String,
         statusCode: Int,
         headers: [String: String],
         now: Date,
@@ -145,7 +146,7 @@ public enum PassiveQuotaHeaderParser {
 
         return PassiveQuotaObservation(
             provider: .anthropicOAuth,
-            storeID: CredentialProviderID.anthropicOAuth,
+            storeID: storeID,
             windows: windows,
             isExhausted: exhausted,
         )
@@ -162,6 +163,7 @@ public enum PassiveQuotaHeaderParser {
     // MARK: - Codex (`x-codex-*`)
 
     private static func parseCodex(
+        storeID: String,
         statusCode: Int,
         headers: [String: String],
         now: Date,
@@ -176,7 +178,7 @@ public enum PassiveQuotaHeaderParser {
                 continue
             }
             let minutes = codex["\(prefix)-window-minutes"].flatMap(Int.init)
-            let seconds = minutes.flatMap { $0 > 0 ? $0 * 60 : nil }
+            let seconds = minutes.flatMap { (1...(Int.max / 60)).contains($0) ? $0 * 60 : nil }
             let resetAt = parseResetDate(
                 codex["\(prefix)-reset-at"],
                 afterSeconds: codex["\(prefix)-reset-after-seconds"],
@@ -199,26 +201,30 @@ public enum PassiveQuotaHeaderParser {
         var balances: [AgentQuotaBalance] = []
         let hasCredits = codex["x-codex-credits-has-credits"]?.lowercased() == "true"
         let unlimited = codex["x-codex-credits-unlimited"]?.lowercased() == "true"
+        let overageLimitReached = codex["x-codex-credits-overage-limit-reached"]?.lowercased() == "true"
         let creditBalance = codex["x-codex-credits-balance"].flatMap(QuotaDecimalCoding.parse)
+        let planName = codex["x-codex-plan-type"].flatMap { $0.isEmpty ? nil : $0 }
+        let isWorkspacePlan = QuotaAdapters.isCodexWorkspacePlan(planName)
         if hasCredits || unlimited || creditBalance != nil {
+            let isAvailable = !overageLimitReached && (unlimited || (creditBalance.map { $0 > 0 } ?? hasCredits))
             balances.append(AgentQuotaBalance(
                 id: "codex-credits",
-                currency: "USD",
-                isAvailable: unlimited || ((creditBalance ?? 0) > 0),
+                currency: isWorkspacePlan ? nil : "USD",
+                unitLabel: isWorkspacePlan ? "credits" : nil,
+                isAvailable: isAvailable,
                 total: creditBalance,
                 remaining: creditBalance,
-                isUnlimited: unlimited,
+                isUnlimited: unlimited && !overageLimitReached,
             ))
         }
 
-        let planName = codex["x-codex-plan-type"].flatMap { $0.isEmpty ? nil : $0 }
         guard !windows.isEmpty || !balances.isEmpty || planName != nil else { return nil }
 
         let hasAvailableCredits = balances.contains { $0.isAvailable || $0.isUnlimited }
         let exhausted = ((statusCode == 429) || windows.contains { $0.usedPercent >= 100 }) && !hasAvailableCredits
         return PassiveQuotaObservation(
             provider: .openAICodex,
-            storeID: "openai-codex",
+            storeID: storeID,
             windows: windows,
             balances: balances,
             planName: planName,

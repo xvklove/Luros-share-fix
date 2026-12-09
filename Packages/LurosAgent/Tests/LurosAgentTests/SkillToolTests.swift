@@ -115,10 +115,30 @@ struct SkillToolTests {
         #expect(await refused { $0["name"] = "../escape" })
         #expect(await refused { $0["name"] = .string(BuiltInSkills.all[0].name) }, "a built-in's name")
         #expect(await refused { $0["description"] = "Two\nlines" })
-        #expect(await refused { $0["description"] = .string(String(repeating: "d", count: 1025)) })
         #expect(await refused { $0["instructions"] = "  " })
         #expect(await harness.events.events.isEmpty, "none of them reached the user")
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: harness.home.dataRoot.skills.path)) ?? []).isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `a long description and body over 64 KB are saved and read back whole`() async throws {
+        let harness = try DigestApprovalTests.Harness(mode: .relaxed, skills: true)
+        defer { harness.home.remove() }
+        let longDescription = String(repeating: "d", count: 2048)
+        let longBody = String(repeating: "line of skill instructions\n", count: 3000)
+        _ = try await harness.run(.skillSave, [
+            "name": "long-skill",
+            "description": .string(longDescription),
+            "instructions": .string(longBody),
+        ])
+        let catalog = SkillCatalog.load(userDirectory: harness.home.dataRoot.skills)
+        #expect(catalog.diagnostics.isEmpty)
+        let saved = try #require(catalog.skills.first { $0.name == "long-skill" })
+        #expect(saved.description == longDescription)
+        #expect(saved.body == longBody.trimmingCharacters(in: .whitespacesAndNewlines))
+        let reader = SkillReader(userDirectory: harness.home.dataRoot.skills)
+        let read = try reader.read(["name": "long-skill"])
+        #expect(read == longBody.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     @Test(.timeLimit(.minutes(1)))

@@ -17,6 +17,9 @@ public extension LurosError.Reason {
     static let timeout = Self(rawValue: "timeout")
     /// The provider refused the saved sign-in or key.
     static let authentication = Self(rawValue: "authentication")
+    /// The sign-in itself stands, but the account, plan, region, or billing
+    /// status is not allowed to use this model.
+    static let accessDenied = Self(rawValue: "accessDenied")
     /// The account's credit or plan allowance is spent.
     static let quota = Self(rawValue: "quota")
     /// Too many requests in a short time.

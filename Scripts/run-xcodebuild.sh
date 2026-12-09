@@ -22,7 +22,9 @@ else
 fi
 
 error_pattern='(^|[[:space:]])error:|^\*\* (BUILD|TEST|ARCHIVE|CLEAN|ANALYZE) FAILED \*\*|^Testing failed:|^Failing tests:'
-error_lines="$(grep -En "$error_pattern" "$log" 2>/dev/null || true)"
+# Swift diagnostics quote source and caret lines after a `|`. Keep them in
+# the displayed log, but do not count source text like `error: &error` as a diagnostic.
+error_lines="$(grep -En "$error_pattern" "$log" | grep -Ev '^[0-9]+:[[:space:]]*([0-9]+[[:space:]]*)?\|' || true)"
 
 if [[ "$xcode_status" -ne 0 ]]; then
     echo "error: [$label] xcodebuild failed (exit status $xcode_status)" >&2

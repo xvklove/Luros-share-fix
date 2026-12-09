@@ -4,9 +4,11 @@ import SwiftUI
 /// plain white or black ground, each with a variant for light and for dark.
 struct WidgetTheme {
     let isDark: Bool
+    let isTinted: Bool
 
-    init(_ colorScheme: ColorScheme) {
+    init(_ colorScheme: ColorScheme, tinted: Bool = false) {
         isDark = colorScheme == .dark
+        isTinted = tinted
     }
 
     /// The island is black in both appearances.
@@ -17,7 +19,15 @@ struct WidgetTheme {
     }
 
     var ink: Color {
-        isDark ? .white : Color(hex: 0x111111)
+        if isTinted { return .primary }
+        return isDark ? .white : Color(hex: 0x111111)
+    }
+
+    /// Text that is not the point. At 62% of the ink it still clears 4.5:1 on
+    /// the ground in both appearances, where half of it did not in the light.
+    var secondaryInk: Color {
+        if isTinted { return .secondary }
+        return ink.opacity(0.62)
     }
 
     var braces: Color {
@@ -36,8 +46,10 @@ struct WidgetTheme {
         isDark ? Color(hex: 0xFF6161) : Color(hex: 0xD03A33)
     }
 
+    /// The idle dot: quiet, but visible on both grounds — at 24% of black it
+    /// all but vanished on white.
     var idle: Color {
-        isDark ? Color.white.opacity(0.32) : Color.black.opacity(0.24)
+        isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.45)
     }
 
     func color(for status: ChatWidgetSnapshot.Chat.Status) -> Color {
@@ -93,64 +105,46 @@ extension View {
     }
 }
 
-// MARK: - The mark: the icon's braces and leaf, with no plate
+// MARK: - The mark: the icon's L and its dot, with no plate
 
-/// The braces, in the icon's 1024-unit space.
-private struct BracesShape: Shape {
+/// The L, in the icon's 1024-unit space: the stem down, the foot across.
+private struct LShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        path.move(to: CGPoint(x: 326, y: 300))
-        path.addCurve(to: CGPoint(x: 262, y: 380), control1: CGPoint(x: 272, y: 300), control2: CGPoint(x: 262, y: 330))
-        path.addLine(to: CGPoint(x: 262, y: 456))
-        path.addCurve(to: CGPoint(x: 210, y: 512), control1: CGPoint(x: 262, y: 494), control2: CGPoint(x: 248, y: 512))
-        path.addCurve(to: CGPoint(x: 262, y: 568), control1: CGPoint(x: 248, y: 512), control2: CGPoint(x: 262, y: 530))
-        path.addLine(to: CGPoint(x: 262, y: 644))
-        path.addCurve(to: CGPoint(x: 326, y: 724), control1: CGPoint(x: 262, y: 694), control2: CGPoint(x: 272, y: 724))
-        path.move(to: CGPoint(x: 698, y: 300))
-        path.addCurve(to: CGPoint(x: 762, y: 380), control1: CGPoint(x: 752, y: 300), control2: CGPoint(x: 762, y: 330))
-        path.addLine(to: CGPoint(x: 762, y: 456))
-        path.addCurve(to: CGPoint(x: 814, y: 512), control1: CGPoint(x: 762, y: 494), control2: CGPoint(x: 776, y: 512))
-        path.addCurve(to: CGPoint(x: 762, y: 568), control1: CGPoint(x: 776, y: 512), control2: CGPoint(x: 762, y: 530))
-        path.addLine(to: CGPoint(x: 762, y: 644))
-        path.addCurve(to: CGPoint(x: 698, y: 724), control1: CGPoint(x: 762, y: 694), control2: CGPoint(x: 752, y: 724))
+        path.move(to: CGPoint(x: 395, y: 300))
+        path.addLine(to: CGPoint(x: 395, y: 668))
+        path.addLine(to: CGPoint(x: 650, y: 668))
         return path.applying(MarkView.transform(rect))
     }
 }
 
-/// The leaf and its vein, filled even-odd.
-private struct LeafShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: 388, y: 636))
-        path.addCurve(to: CGPoint(x: 636, y: 388), control1: CGPoint(x: 388, y: 466), control2: CGPoint(x: 466, y: 388))
-        path.addCurve(to: CGPoint(x: 388, y: 636), control1: CGPoint(x: 636, y: 558), control2: CGPoint(x: 558, y: 636))
-        path.closeSubpath()
-        path.move(to: CGPoint(x: 430, y: 594))
-        path.addCurve(to: CGPoint(x: 590, y: 434), control1: CGPoint(x: 478, y: 556), control2: CGPoint(x: 548, y: 490))
-        path.addCurve(to: CGPoint(x: 430, y: 594), control1: CGPoint(x: 556, y: 500), control2: CGPoint(x: 486, y: 566))
-        path.closeSubpath()
-        return path.applying(MarkView.transform(rect))
-    }
-}
-
-/// Luros's mark, drawn rather than looked up: the widgets carry no image,
-/// and the braces stay crisp at every size. Decorative to VoiceOver.
+/// Luros's mark, drawn rather than looked up: the app icon's L and its teal
+/// dot, on whatever ground the widget gives it. The extension carries no
+/// image, and the strokes stay crisp at every size. Decorative to VoiceOver.
 struct MarkView: View {
     let size: CGFloat
+    /// The L's colour: white on the island, the theme's ink on a card.
     let braces: Color
 
-    /// The leaf's green, the same in both appearances.
-    private static let leaf = Color(hex: 0x2BD17E)
-    /// The square around the icon's centre that holds the braces' stroke.
+    /// The dot's colour, the icon's own, in both appearances.
+    private static let dot = Color(hex: 0x3FD9D6)
+    /// The square around the icon's centre that holds the mark.
     private static let crop: CGFloat = 660
 
     var body: some View {
         ZStack {
-            BracesShape().stroke(
+            LShape().stroke(
                 braces,
-                style: StrokeStyle(lineWidth: max(1.5, 62 * size / Self.crop), lineCap: .round, lineJoin: .round),
+                style: StrokeStyle(
+                    lineWidth: max(1.5, 118 * size / Self.crop),
+                    lineCap: .round,
+                    lineJoin: .round,
+                ),
             )
-            LeafShape().fill(Self.leaf, style: FillStyle(eoFill: true))
+            Circle()
+                .fill(Self.dot)
+                .frame(width: size * 124 / Self.crop, height: size * 124 / Self.crop)
+                .offset(x: size * 236 / Self.crop, y: -size * 212 / Self.crop)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)

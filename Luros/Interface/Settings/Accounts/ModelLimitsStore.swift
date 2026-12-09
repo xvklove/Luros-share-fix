@@ -13,13 +13,13 @@ enum ModelLimitsStore {
     private static let contextWindowKey = "contextWindow"
     private static let maxOutputKey = "maxOutputTokens"
 
-    private static func key(_ provider: AgentProvider) -> String {
-        "modelLimits.\(provider.rawValue)"
+    private static func key(_ provider: AgentProvider, storeID: String? = nil) -> String {
+        "modelLimits.\(AccountNames.storageKey(provider: provider, storeID: storeID))"
     }
 
     /// What the user set for `model`; nil when every field is automatic.
-    static func limits(for provider: AgentProvider, model: String) -> AgentModelLimits? {
-        guard let entry = UserDefaults.standard.dictionary(forKey: key(provider))?[model] as? [String: Any] else {
+    static func limits(for provider: AgentProvider, storeID: String? = nil, model: String) -> AgentModelLimits? {
+        guard let entry = UserDefaults.standard.dictionary(forKey: key(provider, storeID: storeID))?[model] as? [String: Any] else {
             return nil
         }
         let limits = AgentModelLimits(
@@ -31,13 +31,14 @@ enum ModelLimitsStore {
 
     /// Sets `model`'s limits; nil, or limits with every field automatic,
     /// takes its entry away.
-    static func save(_ limits: AgentModelLimits?, for provider: AgentProvider, model: String) {
+    static func save(_ limits: AgentModelLimits?, for provider: AgentProvider, storeID: String? = nil, model: String) {
         let defaults = UserDefaults.standard
-        if let unreadable = defaults.object(forKey: key(provider)), !(unreadable is [String: Any]) {
+        let storageKey = key(provider, storeID: storeID)
+        if let unreadable = defaults.object(forKey: storageKey), !(unreadable is [String: Any]) {
             // never written over: set aside where it can still be found
-            defaults.set(unreadable, forKey: key(provider) + ".unreadable")
+            defaults.set(unreadable, forKey: storageKey + ".unreadable")
         }
-        var entries = defaults.dictionary(forKey: key(provider)) ?? [:]
+        var entries = defaults.dictionary(forKey: storageKey) ?? [:]
         if let limits, !limits.isAutomatic {
             var entry: [String: Int] = [:]
             entry[contextWindowKey] = limits.contextWindow
@@ -47,11 +48,11 @@ enum ModelLimitsStore {
             entries[model] = nil
         }
         // read again with each message: nothing needs telling
-        defaults.set(entries.isEmpty ? nil : entries, forKey: key(provider))
+        defaults.set(entries.isEmpty ? nil : entries, forKey: storageKey)
     }
 
     /// Every model's, on sign-out.
-    static func remove(for provider: AgentProvider) {
-        UserDefaults.standard.removeObject(forKey: key(provider))
+    static func remove(for provider: AgentProvider, storeID: String? = nil) {
+        UserDefaults.standard.removeObject(forKey: key(provider, storeID: storeID))
     }
 }

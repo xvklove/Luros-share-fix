@@ -89,11 +89,38 @@ public final class QuotaCacheStore: @unchecked Sendable {
         loadPools().first { $0.poolID == poolID }
     }
 
-    public func upsertPool(_ entry: PersistedQuotaPool, secretToScrub: String? = nil) {
-        let cleaned = sanitizePool(entry, secretToScrub: secretToScrub)
+    public func upsertPool(
+        _ entry: PersistedQuotaPool,
+        secretToScrub: String? = nil,
+        preserveUsageOnEmptyRefresh: Bool = false,
+    ) {
         lock.withLock {
             var list = readPreservedList(at: poolsFile) as PreservedList<PersistedQuotaPool>
-            if let index = list.items.firstIndex(where: { $0.poolID == cleaned.poolID }) {
+            let index = list.items.firstIndex { $0.poolID == entry.poolID }
+            var entry = entry
+            // Take the last figures under the same lock as the write. Passive
+            // headers may arrive while the active request is waiting.
+            if preserveUsageOnEmptyRefresh, let index {
+                let previousPool = list.items[index]
+                let previous = previousPool.snapshot
+                let endpointMatches = previousPool.endpointKey == nil || previousPool.endpointKey == entry.endpointKey
+                if endpointMatches, !previous.windows.isEmpty || !previous.balances.isEmpty {
+                    entry.snapshot.kind = previous.kind
+                    entry.snapshot.source = previous.source
+                    entry.snapshot.windows = previous.windows
+                    entry.snapshot.balances = previous.balances
+                    entry.snapshot.planName = entry.snapshot.planName ?? previous.planName
+                    if let observedAt = previous.updatedAt, let refreshedAt = entry.snapshot.updatedAt,
+                       observedAt > refreshedAt
+                    {
+                        entry.snapshot.status = previous.status
+                        entry.snapshot.errorSummary = previous.errorSummary
+                    }
+                    entry.snapshot.updatedAt = previous.updatedAt
+                }
+            }
+            let cleaned = sanitizePool(entry, secretToScrub: secretToScrub)
+            if let index {
                 list.items[index] = cleaned
             } else {
                 list.items.append(cleaned)
@@ -136,9 +163,20 @@ public final class QuotaCacheStore: @unchecked Sendable {
                 }
             }
             let effectiveKind = kind ?? existing?.snapshot.kind ?? (!mergedWindows.isEmpty ? .window : .balance)
-            let effectiveStatus: AgentQuotaStatus = isExhausted
-                ? .exhausted
-                : (mergedWindows.contains { $0.usedPercent >= 100 && $0.id != "overage" } ? .exhausted : .available)
+            let effectiveStatus: AgentQuotaStatus
+            if isExhausted {
+                effectiveStatus = .exhausted
+            } else if provider == .openAICodex, windows.isEmpty, balances.isEmpty {
+                effectiveStatus = existing?.snapshot.status ?? .available
+            } else if provider == .openAICodex {
+                let primaryIDs = ["fiveHour", "sevenDay", "primary", "secondary"]
+                let primaryExhausted = mergedWindows.contains { primaryIDs.contains($0.id) && $0.usedPercent >= 100 }
+                let creditsAvailable = mergedBalances.contains { $0.id == "codex-credits" && $0.isAvailable }
+                effectiveStatus = primaryExhausted && !creditsAvailable ? .exhausted : .available
+            } else {
+                effectiveStatus = mergedWindows.contains { $0.usedPercent >= 100 && $0.id != "overage" }
+                    ? .exhausted : .available
+            }
             let snapshot = AgentQuotaSnapshot(
                 poolID: poolID,
                 provider: provider,

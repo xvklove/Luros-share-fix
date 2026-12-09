@@ -90,6 +90,7 @@ extension ComposerInputView: UITextViewDelegate {
 
     @objc dynamic func textViewDidChange(_ textView: UITextView) {
         updatePlaceholderAlpha()
+        syncCommandStyle()
         scheduleTextHeightUpdate()
         updateOverflowState()
         delegate?.onComposerInputTextChanged(text: textView.text)
@@ -181,13 +182,77 @@ extension ComposerInputView: UITextViewDelegate {
     }
 
     @objc dynamic func clearAttributedText() {
+        appliedCommandLength = 0
         let currentText = textView.text
         textView.attributedText = NSAttributedString(
             string: currentText ?? "",
             attributes: [
-                .font: UIFont.preferredFont(forTextStyle: .body),
+                .font: font,
                 .foregroundColor: UIColor.label,
             ],
         )
+        // The box is at rest, not empty: a draft that names a command keeps
+        // saying so after the keyboard goes.
+        syncCommandStyle()
+    }
+
+    /// A draft that names a command says so: its leading `/name` draws in the
+    /// accent colour, and what the message is about under it in the reading
+    /// colour — the same way the transcript draws the message once it is out.
+    ///
+    /// Only the run the colour covers is tracked, and the attributes are
+    /// written only when that run changes — never while the input method is
+    /// composing (`markedTextRange`), whose marked text a rewrite underneath it
+    /// would break.
+    @objc dynamic func syncCommandStyle() {
+        let readingAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor.label,
+        ]
+        // What the reader types next is the message, not the command, whatever
+        // the box holds — and it is said before the guard below, which is what
+        // left the box writing the accent on its own: a caret just past an
+        // accented name hands UIKit the accent to carry on with, and the letters
+        // it was given go on being drawn in it, through the arguments, past the
+        // send and into the next message (owner, 2026-12-06).
+        textView.typingAttributes = readingAttributes
+        guard textView.markedTextRange == nil else { return }
+        let length = ComposerCommandTable.shared.leading(in: textView.text ?? "")?.nameRange.length ?? 0
+        let storage = textView.textStorage
+        guard length != appliedCommandLength || !isStyled(storage, command: length) else { return }
+        appliedCommandLength = length
+        let full = NSRange(location: 0, length: storage.length)
+        if full.length > 0 {
+            storage.beginEditing()
+            storage.addAttributes(readingAttributes, range: full)
+            if length > 0, length <= full.length {
+                storage.addAttributes(
+                    ComposerCommandStyle.attributes(font: font),
+                    range: NSRange(location: 0, length: length),
+                )
+            }
+            storage.endEditing()
+        }
+        // Writing the storage can hand the caret's colour back: the last word
+        // on what the reader types next is this, again.
+        textView.typingAttributes = readingAttributes
+    }
+
+    /// Whether the box already draws what the draft says it is: the command's
+    /// run in the accent, and the letters after it in the reading colour, so a
+    /// box that is in order is left alone. A run of a changed length is not
+    /// enough to tell — the accent a caret carried past the name is in the
+    /// text's own attributes, and nothing tells it from the message's until it
+    /// is read.
+    private func isStyled(_ storage: NSTextStorage, command length: Int) -> Bool {
+        let traits = textView.traitCollection
+        if length > 0, length <= storage.length {
+            let drawn = storage.attribute(.foregroundColor, at: length - 1, effectiveRange: nil) as? UIColor
+            let accent = ComposerCommandStyle.color.resolvedColor(with: traits)
+            guard drawn?.isEqual(accent) ?? false else { return false }
+        }
+        guard length < storage.length else { return true }
+        let drawn = storage.attribute(.foregroundColor, at: length, effectiveRange: nil) as? UIColor
+        return drawn?.isEqual(UIColor.label.resolvedColor(with: traits)) ?? false
     }
 }

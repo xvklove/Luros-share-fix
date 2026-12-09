@@ -228,6 +228,7 @@ public actor AgentSession {
                 network: configuration.network,
                 modelParameters: configuration.modelParameters,
                 quotaStore: quotaStore,
+                dataRoot: configuration.dataRoot,
                 diagnostic: { journal.startup($0) },
             )
         } catch {
@@ -261,6 +262,7 @@ public actor AgentSession {
             record: { _ = try await log.append($0) },
             journal: journal,
             delegationBrief: configuration.delegationBrief,
+            pluginDataRoot: configuration.dataRoot.url,
         )
         let connecting = Date()
         let (mcpManager, mcpTools) = await MCPBridge.connect(configuration.mcpServers)
@@ -269,6 +271,11 @@ public actor AgentSession {
             policy: configuration.toolExtensionPolicy,
         )
         toolExtensions.logLeftOut()
+        let pluginTools = await runner.pluginClient.discoverDynamicTools()
+        let pluginPrompts = await runner.pluginClient.beforePromptSections(
+            projectID: configuration.project.id,
+            projectRoot: root.path
+        )
         journal.startup("tool extensions and MCP: \(Self.milliseconds(since: connecting))")
         let skills = SkillCatalog.load(userDirectory: configuration.dataRoot.skills)
         let snapshot = PromptState.read(
@@ -277,14 +284,14 @@ public actor AgentSession {
             skills: skills.skills,
             toolExtensions: toolExtensions.extensions,
         )
-        let systemPrompt = Self.systemPrompt(configuration, root: root, state: snapshot)
+        let systemPrompt = Self.systemPrompt(configuration, root: root, state: snapshot, pluginPrompts: pluginPrompts)
 
         let agent = Agent(options: AgentOptions(
             initialState: AgentInitialState(
                 systemPrompt: systemPrompt,
                 model: ProviderResolver.applying(configuration.modelParameters, to: resolved.model),
                 thinkingLevel: configuration.thinking,
-                tools: runner.agentTools(mcp: mcpTools, extensions: toolExtensions.extensions),
+                tools: runner.agentTools(mcp: mcpTools, extensions: toolExtensions.extensions, plugins: pluginTools),
                 messages: transcript,
             ),
             // a request the network failed waits for it to come back; each
@@ -400,6 +407,7 @@ public actor AgentSession {
             network: configuration.network,
             modelParameters: modelParameters,
             quotaStore: QuotaCacheStore(dataRoot: configuration.dataRoot),
+            dataRoot: configuration.dataRoot,
         )
         guard runTask == nil, pendingDrain == nil, !historyMutation else { return false }
         recordModel = resolved.model
@@ -541,7 +549,12 @@ public actor AgentSession {
     /// the environment — reaches the model as a delta in the next message's
     /// `<system-state>`, and the approval mode and the time are each
     /// message's.
-    static func systemPrompt(_ configuration: AgentSessionConfiguration, root: ScopedRoot, state: PromptState) -> String {
+    static func systemPrompt(
+        _ configuration: AgentSessionConfiguration,
+        root: ScopedRoot,
+        state: PromptState,
+        pluginPrompts: [String] = [],
+    ) -> String {
         SystemPrompt.make(
             project: configuration.project,
             projectRoot: root.path,
@@ -553,6 +566,7 @@ public actor AgentSession {
             memory: MemoryTools.prompt(state.memory),
             environment: state.environment,
             injected: state.injected,
+            pluginPrompts: pluginPrompts,
         )
     }
 
@@ -697,6 +711,7 @@ public actor AgentSession {
         let conversationAuthResolver = agent.authResolver
         let titleSelection = modelDefaults.title
         let credentialSource = self.credentials
+        let dataRoot = configuration.dataRoot
         let journal = journal
         let attempts = hasTitle ? 1 : Self.maximumTitleMisses - titleMisses
         titleTask = Task { [weak self] in
@@ -720,8 +735,9 @@ public actor AgentSession {
                             let authResolver: (@Sendable (Model, String?) async throws -> ResolvedProviderAuth?)?
                             if let titleSelection {
                                 let resolved = try await ProviderResolver.resolve(
-                                    .auxiliary(provider: titleSelection.provider, model: titleSelection.model),
+                                    .auxiliary(provider: titleSelection.provider, model: titleSelection.model, accountID: titleSelection.accountID),
                                     credentials: credentialSource,
+                                    dataRoot: dataRoot,
                                 )
                                 model = resolved.model
                                 authResolver = resolved.authResolver
@@ -1163,13 +1179,17 @@ public actor AgentSession {
                             credentials: credentials,
                             modelParameters: choice.parameters,
                             quotaStore: QuotaCacheStore(dataRoot: configuration.dataRoot),
+                            dataRoot: configuration.dataRoot,
                         )
                     }
                 }
                 if !images.isEmpty, let vision = (item.modelChoice?.defaults ?? modelDefaults).vision {
                     // Optional auxiliary choice; keep the main model if it is unavailable.
                     resolvedVision = try? await ProviderResolver.resolve(
-                        .auxiliary(provider: vision.provider, model: vision.model), credentials: credentials)
+                        .auxiliary(provider: vision.provider, model: vision.model, accountID: vision.accountID),
+                        credentials: credentials,
+                        dataRoot: configuration.dataRoot,
+                    )
                 }
             }
             var facts = await SystemState.facts(
@@ -1360,10 +1380,11 @@ public actor AgentSession {
         let authResolver: (@Sendable (Model, String?) async throws -> ResolvedProviderAuth?)?
         if let imageSelection = modelDefaults.imageGeneration {
             let resolved = try await ProviderResolver.resolve(
-                .auxiliary(provider: imageSelection.provider, model: imageSelection.model),
+                .auxiliary(provider: imageSelection.provider, model: imageSelection.model, accountID: imageSelection.accountID),
                 credentials: credentials,
+                dataRoot: configuration.dataRoot,
             )
-            provider = .auxiliary(provider: imageSelection.provider, model: imageSelection.model)
+            provider = .auxiliary(provider: imageSelection.provider, model: imageSelection.model, accountID: imageSelection.accountID)
             model = resolved.model
             authResolver = resolved.authResolver
         } else {
@@ -1478,8 +1499,9 @@ public actor AgentSession {
         do {
             if let compression = modelDefaults.compression {
                 let resolved = try await ProviderResolver.resolve(
-                    .auxiliary(provider: compression.provider, model: compression.model),
+                    .auxiliary(provider: compression.provider, model: compression.model, accountID: compression.accountID),
                     credentials: credentials,
+                    dataRoot: configuration.dataRoot,
                 )
                 agent.state.model = resolved.model
                 agent.authResolver = resolved.authResolver
@@ -2220,6 +2242,16 @@ public actor AgentSession {
         await recordContextUsage()
         do { try await log.append(.finished(reason: reason)) }
         catch { await pausePending(error: error) }
+        Task { [runner, configuration] in
+            _ = await runner.pluginClient.runHook(
+                event: .afterTurn,
+                payload: .object([
+                    "sessionID": .string(configuration.id),
+                    "projectID": .string(configuration.project.id),
+                    "reason": .string(reason.rawValue),
+                ])
+            )
+        }
         // What the reader chose while this run was working takes effect now,
         // for the queued message `next` starts with; this run is over.
         if let planned = nextRunMode {

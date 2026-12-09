@@ -62,6 +62,78 @@ extension BuiltInSkills {
           argument starting with `-`, never shell text: `-framework X` is two
           items. The member is `linkFlags`, not `linkerFlags`.
 
+        ## Obfuscation (optional)
+
+        `configurations.<Debug|Release>.obfuscation` turns on code protection
+        for that configuration only; leaving it out changes nothing. Turning
+        any member on moves the build description's digest, so a Confirm-mode
+        build asks once about it, as with any other description edit.
+
+        - `deadStrip`: `-dead_strip` at link.
+        - `hideInlines`: `-fvisibility-inlines-hidden` for C++ and
+          Objective-C++ (and Swift's C++ importer).
+        - `swiftReflection`: `"full"` (default), `"without-names"`
+          (`-disable-reflection-names`) or `"none"` (`-disable-reflection-metadata`).
+          `"none"` removes property and enum-case names from `__swift5_*`
+          sections; anything that needs them at run time (`Mirror`) stops
+          seeing them.
+        - `stripAll`: plain `strip` on `app` and `executable` products only —
+          a dylib, bundle or appex keeps `-x`, since another process resolves
+          its symbols.
+        - `cxxObfusheader`: exposes Luros's bundled `obfusheader.h`
+          (Apache-2.0, adapted for iOS) to `.cpp`, `.cc`, `.cxx`, `.C` and
+          `.mm` files as `#include "obfusheader.h"`: `OBF("…")` /
+          `MAKEOBF("…")` encrypt string and integer literals at compile time,
+          `CALL()` hides call targets. Include it **last** in a file, because
+          it redefines `if`/`else`/`for`/`while`/`switch`/`return`. A pointer
+          to an `OBF()` result must not outlive that full expression (never
+          return `(const char*)OBF("x")` from a function); use
+          `std::string(OBF("x"))` or keep `static auto s = MAKEOBF("x")` alive
+          for `(const char*)s`. Include it **last** in a file, because it
+          redefines `if`/`else`/`for`/`while`/`switch`/`return`.
+        - `stringEncryption`: automatically encrypts ordinary string literals
+          across C, Objective-C, C++, Objective-C++ and Swift at LLVM IR level
+          without requiring any code changes (skipping `os_log`, Objective-C
+          runtime tables and Swift reflection sections, and decrypting once via
+          a priority-101 constructor plus synchronous entry guard). Explicit
+          `LUROS_OBF_STR("…")` / `LUROS_OBF_NSSTR("…")` calls remain supported
+          for inline on-demand stack/TLS decryption of extra-sensitive secrets
+          (no concatenation or \\(…) interpolation). With `stringEncryption` off,
+          `LUROS_OBF_STR("x")` compiles to `"x"`.
+        - `objcHeaderMap`: a project header injected with `-include` into every
+          Objective-C and Objective-C++ file, to rename internal classes and
+          selectors with `#define`s. Keep system classes, delegates,
+          `tweakFilter.classes` and string literals used with KVC out of it.
+        - `autoObjCRename`: scans project-implemented Objective-C classes,
+          protocols and distinctive selectors of eight characters or more and
+          writes a randomized `#define` map injected via `-include`, while
+          automatically protecting Apple SDK framework symbols, `Info.plist` /
+          resource plist classes, `tweakFilter.classes`, Swift bridging headers,
+          property names and unimplemented external `@interface` declarations.
+          `objcExclude` lists extra names to preserve. The mapping is written to
+          the build folder as `<product>-objc-map.json`; keep it with the dSYM
+          so a crash report can be read. Like `stringEncryption` it disables
+          compile reuse.
+        - `bogusControlFlow`: with no source edits, puts an opaque predicate
+          (a `volatile` load from a private global, so no optimiser can fold
+          it) in front of an unconditional branch of the project's LLVM IR, one
+          arm leading through a junk block into the same successor. Works for
+          C, Objective-C, C++, Objective-C++ and Swift; functions with
+          exception handling, coroutines or `musttail` are left alone.
+        - `instructionSubstitution`: rewrites integer `add`, `sub`, `xor`, `or`,
+          `and` and multiplies by a constant into equivalent mixed
+          boolean-arithmetic forms in the same IR stage. The rewritten module
+          is recompiled with the IR pipeline off
+          (`-Xclang -disable-llvm-passes`) so the identities are not folded
+          back; code generation stays at the configuration's optimisation.
+          Both options disable compile reuse, as their output is randomised.
+        - `clangPassPlugins` / `swiftPassPlugins`: project-relative LLVM pass
+          plugin files, given to `clang` as `-fpass-plugin=` and to Swift as
+          `-load-pass-plugin=`. They are compiler plugins, never shipped inside
+          the package, and their bytes are part of the build description. Swift
+          only accepts one from Swift 6.0 (Command Line Tools 27) on; the check
+          refuses it on an older toolchain.
+
         ## products (one to eight)
         `{id, type, name, sources, …}`:
         - `id`: lowercase, such as `tweak`. `type`: `dylib`, `app`, `bundle`,

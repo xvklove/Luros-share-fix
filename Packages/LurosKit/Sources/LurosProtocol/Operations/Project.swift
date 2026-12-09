@@ -409,6 +409,57 @@ public enum BuildSystemKind: String, Codable, Sendable {
     case external
 }
 
+public struct ProjectConfigureObfuscationRequest: OperationRequest {
+    public typealias Response = ProjectConfigureObfuscationResponse
+    public static let operation = AppOperation.projectConfigureObfuscation
+    public var projectID: String
+    public var configuration: BuildConfiguration
+    /// The quick switch: the preset members of
+    /// `configurations.<configuration>.obfuscation` are written when it is
+    /// on and removed when it is off. The advanced members — a symbol map,
+    /// exclusions, pass plugins — are left as they are. Nil leaves the
+    /// preset alone, for a request that only moves single options.
+    public var enabled: Bool?
+    /// Single options the Distribute page's option list moves, by the name
+    /// they have in `obfuscation`: `deadStrip`, `hideInlines`,
+    /// `swiftReflection`, `stripAll`, `cxxObfusheader`, `stringEncryption`,
+    /// `bogusControlFlow`, `instructionSubstitution`, `autoObjCRename`.
+    /// True writes the option, false takes it out, and nothing else moves.
+    public var members: [String: Bool]?
+
+    public init(
+        projectID: String,
+        configuration: BuildConfiguration,
+        enabled: Bool? = nil,
+        members: [String: Bool]? = nil,
+    ) {
+        self.projectID = projectID
+        self.configuration = configuration
+        self.enabled = enabled
+        self.members = members
+    }
+}
+
+public struct ProjectConfigureObfuscationResponse: Codable, Sendable, Equatable {
+    public var projectID: String
+    public var configuration: BuildConfiguration
+    /// What the configuration asks for now, preset or advanced member alike.
+    public var enabled: Bool
+    public var descriptionDigests: DescriptionDigests?
+
+    public init(
+        projectID: String,
+        configuration: BuildConfiguration,
+        enabled: Bool,
+        descriptionDigests: DescriptionDigests? = nil,
+    ) {
+        self.projectID = projectID
+        self.configuration = configuration
+        self.enabled = enabled
+        self.descriptionDigests = descriptionDigests
+    }
+}
+
 public extension LurosService {
     func extensionList() async throws -> ExtensionListResponse {
         try await send(ExtensionListRequest())
@@ -433,6 +484,12 @@ public extension LurosService {
     }
 
     func projectRename(_ request: ProjectRenameRequest) async throws -> ProjectRenameResponse {
+        try await send(request)
+    }
+
+    func projectConfigureObfuscation(
+        _ request: ProjectConfigureObfuscationRequest,
+    ) async throws -> ProjectConfigureObfuscationResponse {
         try await send(request)
     }
 

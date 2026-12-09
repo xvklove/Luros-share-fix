@@ -143,6 +143,12 @@ public enum ProjectValidation {
         }
         errors += swiftModuleErrors(project)
         errors += cxxInteropErrors(project)
+        let hasAppOrExecutable = project.products.contains { $0.type == .app || $0.type == .executable }
+        for (name, config) in [("Debug", project.configurations.Debug), ("Release", project.configurations.Release)] {
+            if config.obfuscation?.stripAll == true, !hasAppOrExecutable {
+                errors.append("/configurations/\(name)/obfuscation/stripAll: stripAll applies only to app and executable products")
+            }
+        }
         return errors
     }
 

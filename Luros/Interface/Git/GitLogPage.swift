@@ -488,7 +488,7 @@ private final class GitLogCommitCell: UITableViewCell {
             separatorLeading = make.leading.equalToSuperview().offset(60).constraint
             make.trailing.equalToSuperview()
             make.bottom.equalToSuperview()
-            make.height.equalTo(1 / UIScreen.main.scale)
+            make.height.equalTo(Hairline.length(for: self))
         }
         hashLabel.snp.makeConstraints { make in make.height.equalTo(18) }
         isAccessibilityElement = true

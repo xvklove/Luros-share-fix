@@ -5,6 +5,17 @@ owner on 2026-11-17. Baseline: `203520a`. This replaces the withdrawn
 `Team-Conversations.md`; neither an old checklist nor an unconnected source
 file is evidence that a feature works.
 
+> **2026-11-30 (owner): capability confinement is retired.** A conversation an
+> agent opens is an ordinary conversation in the opener's own project: it has
+> the opener's approval mode, every tool and every permission that mode gives
+> it. Nothing about a brief's steps, write roots or capabilities gates a call,
+> and the host no longer consults `AgentDelegationAdmission`. The brief remains
+> only as the opener's record, on which reports and the assignment ledger are
+> kept. Sections 2, 7 and 8 below describe the rule that was removed; the code
+> is kept as its record and is no longer reached from a request. A project's
+> chat cannot open a conversation in another project; only General Chat, which
+> runs in no project, names the project a hand-off goes to.
+
 ## 1. The result the user must see
 
 The opener is accountable for the whole assignment. Children own bounded

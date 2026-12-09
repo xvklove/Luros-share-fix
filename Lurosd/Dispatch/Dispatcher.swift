@@ -69,9 +69,10 @@ enum Dispatcher {
         guard CallerPolicy.allows(request.caller, request.operation) else {
             return request.fail(LurosError(.denied, "\(request.operation.rawValue) is not available to this caller"))
         }
-        if let refusal = await AgentDelegationAdmission.refusal(request, host: host) {
-            return refusal
-        }
+        // A conversation an agent opens is an ordinary conversation: the
+        // brief it was opened with is the opener's record, and no step,
+        // write root or capability gates a request here. Everything a caller
+        // may do is decided by `CallerPolicy` and the domain handlers.
         var request = request
         if let refusal = await host.precheck(&request) {
             return refusal
@@ -102,6 +103,7 @@ enum Dispatcher {
         case .distribution: await DistributionHandler.handle(request, host: host)
         case .channel: await ChannelHandler.handle(request, host: host)
         case .storage: await StorageHandler.handle(request, host: host)
+        case .plugins: await PluginsHandler.handle(request, host: host)
         }
     }
 }

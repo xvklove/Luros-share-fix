@@ -26,6 +26,7 @@ final class ComposerContextPanel: ComposerPanel {
 
     private let track = UIView()
     private let fill = UIView()
+    private let fillGradient = CAGradientLayer()
     private let thresholdTick = UIView()
     private let usedLabel = UILabel()
     private let limitLabel = UILabel()
@@ -35,6 +36,7 @@ final class ComposerContextPanel: ComposerPanel {
     private let quotaDivider = UIView()
     private let quotaTrack = UIView()
     private let quotaFill = UIView()
+    private let quotaFillGradient = CAGradientLayer()
     private let quotaTitleLabel = UILabel()
     private let quotaDetailLabel = UILabel()
     private let quotaRefreshButton = UIButton(type: .system)
@@ -66,6 +68,9 @@ final class ComposerContextPanel: ComposerPanel {
 
         fill.layer.cornerRadius = Self.barHeight / 2
         fill.layer.cornerCurve = .continuous
+        fill.clipsToBounds = true
+        Self.configureSpectrum(fillGradient)
+        fill.layer.addSublayer(fillGradient)
         track.addSubview(fill)
 
         // The threshold, as a hairline standing on the bar rather than a
@@ -118,6 +123,9 @@ final class ComposerContextPanel: ComposerPanel {
 
         quotaFill.layer.cornerRadius = Self.quotaBarHeight / 2
         quotaFill.layer.cornerCurve = .continuous
+        quotaFill.clipsToBounds = true
+        Self.configureSpectrum(quotaFillGradient)
+        quotaFill.layer.addSublayer(quotaFillGradient)
         quotaTrack.addSubview(quotaFill)
 
         quotaTitleLabel.font = Self.font(.footnote, weight: .semibold)
@@ -145,6 +153,42 @@ final class ComposerContextPanel: ComposerPanel {
 
         updateText()
         updateQuotaViews()
+        updateGradientColors()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateGradientColors()
+    }
+
+    /// Configures a full-track green → yellow → orange → red spectrum; the fill
+    /// view clips it to the current progress so color transitions smoothly
+    /// across every stage without discrete jumps.
+    private static func configureSpectrum(_ gradient: CAGradientLayer) {
+        gradient.locations = [0.0, 0.5, 0.78, 1.0]
+        gradient.startPoint = CGPoint(x: 0, y: 0.5)
+        gradient.endPoint = CGPoint(x: 1, y: 0.5)
+    }
+
+    private func updateGradientColors() {
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let start = CGPoint(x: rtl ? 1 : 0, y: 0.5)
+        let end = CGPoint(x: rtl ? 0 : 1, y: 0.5)
+        let stops: [CGColor] = [
+            UIColor.systemGreen,
+            UIColor.systemYellow,
+            UIColor.systemOrange,
+            UIColor.systemRed,
+        ].map { $0.resolvedColor(with: traitCollection).cgColor }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for gradient in [fillGradient, quotaFillGradient] {
+            gradient.startPoint = start
+            gradient.endPoint = end
+            gradient.colors = stops
+        }
+        CATransaction.commit()
     }
 
     override var preferredHeight: CGFloat {
@@ -218,7 +262,6 @@ final class ComposerContextPanel: ComposerPanel {
 
     private func updateText() {
         let ratio = fraction
-        let threshold = Double(Self.compactionThresholdPercent) / 100
 
         usedLabel.text = String(localized: "\(Self.tokenText(usedTokens)) tokens used")
         if let ratio {
@@ -230,16 +273,13 @@ final class ComposerContextPanel: ComposerPanel {
         }
         thresholdLabel.text = String(localized: "Auto-compacts at \(Self.compactionThresholdPercent)%")
 
-        let level: UIColor = if ratio == nil {
-            .tertiaryLabel
-        } else if let ratio, ratio >= 1 {
-            .systemRed
-        } else if let ratio, ratio >= threshold {
-            .systemOrange
+        if ratio == nil {
+            fillGradient.isHidden = true
+            fill.backgroundColor = .tertiaryLabel
         } else {
-            .systemGreen
+            fillGradient.isHidden = false
+            fill.backgroundColor = .clear
         }
-        fill.backgroundColor = level
 
         updateButton()
     }
@@ -320,17 +360,10 @@ final class ComposerContextPanel: ComposerPanel {
         }
         quotaTitleLabel.text = quotaDisplay.headline
         quotaDetailLabel.text = quotaDisplay.detail
-        if let pct = quotaDisplay.usedPercent {
+        if quotaDisplay.usedPercent != nil {
             quotaTrack.isHidden = false
-            let ratio = NSDecimalNumber(decimal: pct).doubleValue / 100.0
-            let color: UIColor = if quotaDisplay.isExhausted || ratio >= 0.95 {
-                .systemRed
-            } else if ratio >= 0.75 {
-                .systemOrange
-            } else {
-                .systemGreen
-            }
-            quotaFill.backgroundColor = color
+            quotaFillGradient.isHidden = false
+            quotaFill.backgroundColor = .clear
         } else {
             quotaTrack.isHidden = true
         }
@@ -354,7 +387,17 @@ final class ComposerContextPanel: ComposerPanel {
         let threshold = CGFloat(Self.compactionThresholdPercent) / 100
 
         track.frame = CGRect(x: 0, y: 0, width: width, height: Self.barHeight)
-        fill.frame = CGRect(x: 0, y: 0, width: width * ratio, height: Self.barHeight)
+        fill.frame = directionalFrame(CGRect(x: 0, y: 0, width: width * ratio, height: Self.barHeight))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        fillGradient.frame = CGRect(
+            x: rtl ? fill.bounds.width - width : 0,
+            y: 0,
+            width: width,
+            height: Self.barHeight,
+        )
+        CATransaction.commit()
         thresholdTick.frame = directionalFrame(CGRect(
             x: min(max(0, width - 2), width * threshold - 1),
             y: 0,
@@ -390,7 +433,16 @@ final class ComposerContextPanel: ComposerPanel {
             if let pct = quotaDisplay.usedPercent {
                 let qRatio = CGFloat(max(0, min(1, NSDecimalNumber(decimal: pct).doubleValue / 100.0)))
                 quotaTrack.frame = CGRect(x: 0, y: qy, width: width, height: Self.quotaBarHeight)
-                quotaFill.frame = CGRect(x: 0, y: 0, width: width * qRatio, height: Self.quotaBarHeight)
+                quotaFill.frame = directionalFrame(CGRect(x: 0, y: 0, width: width * qRatio, height: Self.quotaBarHeight))
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                quotaFillGradient.frame = CGRect(
+                    x: rtl ? quotaFill.bounds.width - width : 0,
+                    y: 0,
+                    width: width,
+                    height: Self.quotaBarHeight,
+                )
+                CATransaction.commit()
                 qy = quotaTrack.frame.maxY + ComposerMetrics.Spacing.xs
             }
             let refreshSize = Self.refreshButtonSize

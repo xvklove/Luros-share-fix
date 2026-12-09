@@ -5,9 +5,13 @@
 	jailbroken device. Changing this file changes the build description, so
 	under Confirm the next build is reviewed.
 
-	platform-application and no-sandbox: an ad-hoc signed app outside any
-	container. Add com.apple.private.security.storage.AppBundles and
-	.AppDataContainers only if the app reads other apps' bundles or data.
+	platform-application: an ad-hoc signed app outside any container. **No
+	no-sandbox**: with it a WKWebView cannot start its content process
+	(`failed to do a bootstrap look-up: xpc_error=[159]`) and every page stays
+	blank, so a template that ships it would hand back a broken WebView. Add
+	com.apple.private.security.storage.AppBundles and .AppDataContainers only
+	if the app reads other apps' bundles or data; command-line tools keep
+	no-sandbox (they run no WebKit).
 
 	The IOKit user-client classes name the GPU and what sits beside it. A
 	bootstrap withholds them from an ad-hoc signed binary until they are
@@ -22,8 +26,6 @@
 	<key>application-identifier</key>
 	<string>{{bundleID}}</string>
 	<key>platform-application</key>
-	<true/>
-	<key>com.apple.private.security.no-sandbox</key>
 	<true/>
 	<key>com.apple.security.iokit-user-client-class</key>
 	<array>

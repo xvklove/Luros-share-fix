@@ -28,6 +28,14 @@
 	`no-sandbox` alone does not open them on every platform. The daemon carries
 	the same pair.
 
+	**`com.apple.private.security.no-sandbox` stays on the app.** Dropping it
+	puts the app into a sandboxed data container (losing preferences stored at
+	mobile's shared `~/Library/Preferences` and stripping capabilities the IDE
+	relies on). Because `no-sandbox` prevents out-of-process `WKWebView`
+	`WebContent` XPC services from launching (`xpc_error=[159]`), plugin
+	panels, chat cards and HTML overlays render in-process with `UIWebView`
+	(`WebKitLegacy`) instead of `WKWebView`.
+
 	`usernotifications.bundle-identifiers` is what lets the app ask for
 	notifications at all. A platform binary is not taken at its bundle's
 	word: usernotificationsd refuses every call — authorization, the
@@ -37,11 +45,11 @@
 	as the app, names the same id.
 
 	iCloud Drive (`~/Library/Mobile Documents`, `~/Library/CloudStorage`) is
-	a separate vault and is deliberately not opened here. An app that goes
-	there adds the storage classes `CloudDocsDB`, `CloudKit`,
-	`MobileDocuments`, `ciconia` and `iCloudDrive`, on the app and the daemon
-	both; SKILL.md says why the `exception.files.*` path keys are not part of
-	that set.
+	a separate vault opened here via the five private storage classes
+	`CloudDocsDB`, `CloudKit`, `MobileDocuments`, `ciconia` and `iCloudDrive`,
+	on the app, daemon and agent worker so Luros can directly read and import
+	iCloud Drive files without requiring an Apple Developer provisioning
+	profile.
 
 	`com.apple.CommCenter.fine-grained` (`spi`, `data-allowed-write`) lets
 	the app read and open its own Wi-Fi and cellular data policy at launch
@@ -149,10 +157,28 @@
 	<true/>
 	<key>com.apple.private.security.storage.AppDataContainers</key>
 	<true/>
+	<key>com.apple.private.security.storage.CloudDocsDB</key>
+	<true/>
+	<key>com.apple.private.security.storage.CloudKit</key>
+	<true/>
+	<key>com.apple.private.security.storage.MobileDocuments</key>
+	<true/>
+	<key>com.apple.private.security.storage.ciconia</key>
+	<true/>
+	<key>com.apple.private.security.storage.iCloudDrive</key>
+	<true/>
 	<key>com.apple.private.usernotifications.bundle-identifiers</key>
 	<array>
 		<string>com.fluoxetine.luros</string>
 	</array>
+	<key>com.apple.QuartzCore.displayable-context</key>
+	<true/>
+	<key>com.apple.springboard.accessibility-window-hosting</key>
+	<true/>
+	<key>com.apple.private.hid.client.event-monitor</key>
+	<true/>
+	<key>com.apple.private.hid.client.event-dispatch</key>
+	<true/>
 	<key>platform-application</key>
 	<true/>
 </dict>

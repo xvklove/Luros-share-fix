@@ -19,6 +19,7 @@ enum GitHandler: DomainHandler {
              .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove:
             return await host.forward(request, to: .environment)
         case .gitBranchCreate, .gitBranchCheckout, .gitBranchDelete, .gitBranchRename, .gitMerge, .gitMergeAbort,
+             .gitMergeKeepOurs,
              .gitTagCreate, .gitTagDelete, .gitRestore, .gitDeletePaths,
              .gitStashSave, .gitStashApply, .gitStashDrop, .gitStashClear:
             if case let .worker(.agent, instance) = request.caller,

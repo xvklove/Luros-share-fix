@@ -570,6 +570,24 @@ private final class Builder {
         } else {
             out.append(("DEBUG_INFORMATION_FORMAT", .text(configuration.debugInfo ? "dwarf-with-dsym" : "dwarf")))
         }
+        if let obf = configuration.obfuscation {
+            if obf.deadStrip == true {
+                out.append(("DEAD_CODE_STRIPPING", .text("YES")))
+            }
+            if let reflection = obf.swiftReflection {
+                let value = switch reflection {
+                case .full: "all"
+                case .withoutNames: "without-names"
+                case .none: "none"
+                }
+                out.append(("SWIFT_REFLECTION_METADATA_LEVEL", .text(value)))
+            }
+            if obf.stripAll == true {
+                out.append(("DEPLOYMENT_POSTPROCESSING", .text("YES")))
+                out.append(("STRIP_INSTALLED_PRODUCT", .text("YES")))
+                out.append(("STRIP_STYLE", .text("all")))
+            }
+        }
         return out
     }
 
@@ -643,14 +661,31 @@ private final class Builder {
         if !supportRPaths.isEmpty {
             out.append(("LD_RUNPATH_SEARCH_PATHS", .list(supportRPaths)))
         }
-        if let flags = configuration.cFlags, !flags.isEmpty {
-            out.append(("OTHER_CFLAGS", .list(flags)))
+        var cFlags = configuration.cFlags ?? []
+        for plugin in configuration.obfuscation?.clangPassPlugins ?? [] {
+            cFlags.append("-fpass-plugin=$(SRCROOT)/" + plugin)
         }
-        if let flags = configuration.cxxFlags, !flags.isEmpty {
-            out.append(("OTHER_CPLUSPLUSFLAGS", .list(flags)))
+        if !cFlags.isEmpty {
+            out.append(("OTHER_CFLAGS", .list(cFlags)))
         }
-        if let flags = configuration.swiftFlags, !flags.isEmpty {
-            out.append(("OTHER_SWIFT_FLAGS", .list(flags)))
+        var cxxFlags = configuration.cxxFlags ?? []
+        if configuration.obfuscation?.hideInlines == true {
+            cxxFlags.append("-fvisibility-inlines-hidden")
+        }
+        if !cxxFlags.isEmpty {
+            out.append(("OTHER_CPLUSPLUSFLAGS", .list(cxxFlags)))
+        }
+        var swiftFlags = configuration.swiftFlags ?? []
+        for plugin in configuration.obfuscation?.swiftPassPlugins ?? [] {
+            swiftFlags.append("-load-pass-plugin=$(SRCROOT)/" + plugin)
+        }
+        if !swiftFlags.isEmpty {
+            out.append(("OTHER_SWIFT_FLAGS", .list(swiftFlags)))
+        }
+        if configuration.obfuscation?.stripAll == true,
+           product.type != .app, product.type != .executable
+        {
+            out.append(("STRIP_STYLE", .text("non-global")))
         }
         if let path = product.infoPlist {
             out.append(("INFOPLIST_FILE", .text(path)))

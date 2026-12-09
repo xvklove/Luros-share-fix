@@ -756,10 +756,10 @@ final class ChatRuntime {
                 approvalMode: AgentPermissions.mode,
                 asksBeforeScreen: AgentPermissions.asksBeforeScreen,
                 allowsUnlock: AgentPermissions.allowsUnlock,
-                accountID: selection?.storeID,
+                accountID: selected?.storeID,
                 runMode: ComposerModeStore.mode(for: id).runMode,
                 promptInjection: Preferences.PromptInjection.forPrompt,
-                modelParameters: ModelParameters.values(for: selected?.provider, model: selected?.model).wire,
+                modelParameters: ModelParameters.values(for: selected?.provider, storeID: selected?.storeID, model: selected?.model).wire,
             ),
             descriptors: descriptors,
         )
@@ -1031,9 +1031,10 @@ final class ChatRuntime {
                 sessionID: sessionID,
                 provider: selection.provider,
                 model: selection.model,
+                accountID: selection.storeID,
                 reasoningEffort: selection.effort,
                 serviceTier: selection.tier,
-                modelParameters: ModelParameters.values(for: selection.provider, model: selection.model).wire,
+                modelParameters: ModelParameters.values(for: selection.provider, storeID: selection.storeID, model: selection.model).wire,
             ))
             guard answer.applied, let tokens = answer.tokens, let window = answer.window else { return nil }
             return (tokens: tokens, window: window)
@@ -1078,7 +1079,7 @@ final class ChatRuntime {
             accountID: selected?.storeID,
             reasoningEffort: selected?.effort,
             serviceTier: selected?.tier,
-            modelParameters: ModelParameters.values(for: selected?.provider, model: selected?.model).wire,
+            modelParameters: ModelParameters.values(for: selected?.provider, storeID: selected?.storeID, model: selected?.model).wire,
             promptInjection: Preferences.PromptInjection.wire,
         )
         if request.temporaryID != nil {

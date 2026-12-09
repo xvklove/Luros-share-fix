@@ -90,6 +90,8 @@ struct ChatMessage: Identifiable, Hashable {
     /// An error the session recorded, shown as one rather than as a reply
     /// (`ChatFailureRow`); `text` keeps the words it came with.
     var failure: ChatFailure?
+    /// A custom rich HTML card emitted by a Luros JS plugin (`ChatPluginCardRow`).
+    var pluginCard: PluginChatCard?
     /// On the turn's latest summary while the run goes, the output tokens
     /// the run has received so far (the session's `received`); nil before
     /// the first count, once the run has ended, and for a session older

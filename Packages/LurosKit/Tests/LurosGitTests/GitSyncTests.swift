@@ -118,13 +118,13 @@ final class GitSyncTests: XCTestCase {
         _ = try remote.seed.push()
 
         let pulled = try work.pull()
-        XCTAssertEqual(pulled, GitPullResult(branch: "main", from: old, to: tip, upToDate: false))
+        XCTAssertEqual(pulled, GitPullResult(branch: "main", from: old, to: tip, upToDate: false, outcome: .fastForward))
         XCTAssertEqual(work.head(), GitHead(branch: "main", commit: tip))
         XCTAssertEqual(read("README", in: work.workdir), "two\n")
         XCTAssertEqual(read("notes.txt", in: work.workdir), "scratch\n", "an untracked file out of the way stays")
         XCTAssertEqual(try work.status(), [GitStatusItem(path: "notes.txt", index: "?", worktree: "?")])
 
-        XCTAssertEqual(try work.pull(), GitPullResult(branch: "main", from: tip, to: tip, upToDate: true))
+        XCTAssertEqual(try work.pull(), GitPullResult(branch: "main", from: tip, to: tip, upToDate: true, outcome: .upToDate))
     }
 
     func testPullOfADivergedBranchChangesNothing() throws {
@@ -138,6 +138,85 @@ final class GitSyncTests: XCTestCase {
         XCTAssertEqual(work.head().commit, mine)
         XCTAssertEqual(read("README", in: work.workdir), "one\n")
         XCTAssertEqual(try work.status(), [])
+    }
+
+    // MARK: A pull that reconciles
+
+    /// The case a repository with an automated commit has: the remote moved
+    /// on while the branch has its own work, and pulling joins the two.
+    func testReconcilePullMergesADivergedBranch() throws {
+        let remote = try remote()
+        let work = try workspace(remote)
+        let mine = try commit("mine\n", "Sources/main.c", in: work, message: "Mine")
+        let theirs = try commit("theirs\n", "README", in: remote.seed, message: "Theirs")
+        _ = try remote.seed.push()
+
+        let pulled = try work.pull(strategy: .reconcile, author: author)
+        XCTAssertEqual(pulled.outcome, .merged)
+        XCTAssertEqual(pulled.from, mine)
+        XCTAssertEqual(pulled.conflicts, [])
+        let tip = try XCTUnwrap(work.head().commit)
+        XCTAssertNotEqual(tip, mine)
+        XCTAssertNotEqual(tip, theirs)
+        XCTAssertEqual(read("README", in: work.workdir), "theirs\n", "the remote's change is taken")
+        XCTAssertEqual(read("Sources/main.c", in: work.workdir), "mine\n", "and the branch's own kept")
+        XCTAssertEqual(try work.status(), [], "the merge is committed")
+
+        XCTAssertEqual(try work.pull(strategy: .reconcile, author: author).outcome, .upToDate)
+    }
+
+    /// Two sides on the same line: the merge stops, and what the branch had
+    /// is still there to resolve or to abort.
+    func testReconcilePullStopsOnConflictsAndAbortRestoresTheBranch() throws {
+        let remote = try remote()
+        let work = try workspace(remote)
+        let mine = try commit("mine\n", "README", in: work, message: "Mine")
+        try commit("theirs\n", "README", in: remote.seed, message: "Theirs")
+        _ = try remote.seed.push()
+
+        let pulled = try work.pull(strategy: .reconcile, author: author)
+        XCTAssertEqual(pulled.outcome, .conflict)
+        XCTAssertEqual(pulled.conflicts, ["README"])
+        XCTAssertEqual(work.head().commit, mine, "the branch is where it was")
+        XCTAssertTrue(try work.status().contains { $0.path == "README" }, "the conflict is in the work tree")
+
+        try work.abortMerge()
+        XCTAssertEqual(work.head().commit, mine)
+        XCTAssertEqual(read("README", in: work.workdir), "mine\n", "the branch's own file is back")
+        XCTAssertEqual(try work.status(), [])
+    }
+
+    /// Keeping this branch's side of the conflict stages it away, and the
+    /// merge is then committed with that version.
+    func testKeepOurVersionSettlesTheConflict() throws {
+        let remote = try remote()
+        let work = try workspace(remote)
+        let mine = try commit("mine\n", "README", in: work, message: "Mine")
+        try commit("theirs\n", "README", in: remote.seed, message: "Theirs")
+        _ = try remote.seed.push()
+
+        XCTAssertEqual(try work.pull(strategy: .reconcile, author: author).outcome, .conflict)
+        _ = try work.keepOurVersion(["README"])
+        XCTAssertEqual(read("README", in: work.workdir), "mine\n", "this branch's own line is what is kept")
+        let merged = try work.commitMerge(message: "Merge, keeping this branch", author: author)
+        XCTAssertEqual(work.head().commit, merged)
+        XCTAssertEqual(try work.status(), [], "the merge is settled")
+        XCTAssertNotEqual(merged, mine, "and it is a merge commit")
+    }
+
+    /// A reconcile pull with no author to make the merge commit: refused
+    /// before anything moves.
+    func testReconcilePullWithoutAnAuthorChangesNothing() throws {
+        let remote = try remote()
+        let work = try workspace(remote)
+        let mine = try commit("mine\n", "Sources/main.c", in: work, message: "Mine")
+        try commit("theirs\n", "README", in: remote.seed, message: "Theirs")
+        _ = try remote.seed.push()
+
+        XCTAssertThrowsError(try work.pull(strategy: .reconcile)) {
+            XCTAssertEqual(($0 as? GitError)?.kind, .invalid, "\($0)")
+        }
+        XCTAssertEqual(work.head().commit, mine)
     }
 
     func testPullThatWouldOverwriteAChangeChangesNothing() throws {

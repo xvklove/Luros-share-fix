@@ -22,9 +22,9 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
     init(account: AgentAccount) {
         self.account = account
         let available = account.models ?? []
-        let enabled = EnabledModels.ids(for: account.provider)
-        custom = Set(EnabledModels.customIDs(for: account.provider))
-        hidden = account.isAPIKeyAccount ? EnabledModels.hiddenIDs(for: account.provider) : []
+        let enabled = EnabledModels.ids(for: account.provider, storeID: account.storeID)
+        custom = Set(EnabledModels.customIDs(for: account.provider, storeID: account.storeID))
+        hidden = account.isAPIKeyAccount ? EnabledModels.hiddenIDs(for: account.provider, storeID: account.storeID) : []
         selected = account.isAPIKeyAccount ? enabled.subtracting(hidden) : enabled.intersection(available)
         models = account.isAPIKeyAccount
             ? Array(Set(available).union(custom).union(selected).subtracting(hidden)).sorted()
@@ -88,7 +88,9 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
     }
 
     @objc private dynamic func updateRows() {
-        dataSource.headerTitle = { [weak self] _ in self.map { $0.account.account ?? $0.account.provider.displayName } }
+        dataSource.headerTitle = { [weak self] _ in
+            self.map { AccountNames.groupTitle(for: $0.account, among: [$0.account]) }
+        }
         dataSource.footerTitle = { _ in String(localized: "Choose the models to show in the chat model picker. You can change this later in Model Providers.") }
         dataSource.allowsEditing = usesAPIKey
         dataSource.update([(0, shown.map { ModelRow(id: $0, selected: selected.contains($0)) })], reconfigure: true)
@@ -269,6 +271,7 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
                 ) {
                     let handle = try await LurosService.app.agentModelActivate(
                         provider: self.account.provider,
+                        accountID: self.account.storeID,
                         models: self.selected.sorted(),
                     )
                     self.verification = handle
@@ -305,7 +308,7 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
     }
 
     @objc private dynamic func finishSaving() {
-        EnabledModels.save(selected, custom: custom, hidden: hidden, for: account.provider)
+        EnabledModels.save(selected, custom: custom, hidden: hidden, for: account.provider, storeID: account.storeID)
         dismiss(animated: true)
     }
 }

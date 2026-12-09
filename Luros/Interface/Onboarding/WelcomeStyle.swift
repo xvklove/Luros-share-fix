@@ -22,9 +22,11 @@ enum WelcomeStyle {
         UIColor(light: .systemGroupedBackground, dark: UIColor(hex: 0x111111))
     }
 
-    /// The fixed, bold, two-line heading in FlowDown's welcome page.
+    /// The bold, two-line heading in FlowDown's welcome page, scaled with Dynamic Type.
     static var titleFont: UIFont {
-        .systemFont(ofSize: 32, weight: .bold)
+        UIFontMetrics(forTextStyle: .largeTitle).scaledFont(
+            for: .systemFont(ofSize: 32, weight: .bold),
+        )
     }
 
     /// The system body style used for the welcome introduction.

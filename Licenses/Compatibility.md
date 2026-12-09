@@ -58,3 +58,4 @@ Rules for what comes next:
 | SPIndicator 1.6.5, AlertController 3.0.0, Then 3.0.0, SnapKit 6.0.0, SwifterSwift 8.0.0, Dog 0.1.2 | MIT. The wheels the sibling apps share (owner, 2026-10-17). App only, static; SnapKit's `SnapKit-Dynamic` product is not linked. |
 
 | ScrubberKit 0.2.0 (b69932d), SwiftSoup 2.14.3, Turndown | MIT, each full notice bundled. App only. ScrubberKit is FlowDown's webpage importer; it replaces a new, handwritten HTML extraction and conversion pipeline. Its SwiftSoup parser and bundled Turndown scripts preserve that import behavior. No dependency is added to the daemon or workers. |
+| obfusheader.h (`Packages/LurosKit/Obfusheader`) | Apache-2.0 (`Licenses/obfusheader`). Embedded in `LurosBuild` (`EmbeddedObfusheader.swift`) and staged on demand for user projects that opt into `configurations.*.obfuscation.cxxObfusheader`; adapted for Apple iOS Clang (`-Wunused-parameter` and `dlsym` fallback). Not linked into Luros itself. |

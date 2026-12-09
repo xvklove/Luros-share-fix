@@ -20,6 +20,10 @@ public struct ToolDeniedError: Error, LocalizedError {
     public var errorDescription: String? {
         message
     }
+
+    public init(message: String) {
+        self.message = message
+    }
 }
 
 /// A call the user's Stop ended before it answered. The run no longer waits
@@ -55,6 +59,8 @@ actor ToolRunner {
     let webFetch: WebFetch
     /// The agent tool extensions' sessions, opened as their tools are called.
     let toolExtensions: ToolExtensionSessions
+    /// Bridge to the standalone JS plugin host (`Luros --plugin-host`).
+    let pluginClient: AgentPluginClient
     /// Hears how a call was refused, stopped or ran out of time, where that
     /// is decided, for the session's diagnostic journal.
     let journal: SessionJournal?
@@ -81,6 +87,7 @@ actor ToolRunner {
         webFetch: WebFetch = .shared,
         journal: SessionJournal? = nil,
         delegationBrief: AgentDelegationBrief? = nil,
+        pluginDataRoot: URL? = nil,
     ) {
         self.sessionID = sessionID
         self.project = project
@@ -98,6 +105,7 @@ actor ToolRunner {
         self.journal = journal
         self.delegationBrief = delegationBrief
         toolExtensions = ToolExtensionSessions(backend: backend)
+        pluginClient = AgentPluginClient(backend: backend, dataRoot: pluginDataRoot)
     }
 
     @discardableResult
@@ -156,6 +164,8 @@ actor ToolRunner {
             return "\(name) is not a read tool"
         case let .toolExtension(tool):
             return "\(tool.name) is not a read tool"
+        case let .plugin(binding):
+            return binding.isReadOnly ? nil : "\(binding.name) is not a read tool"
         case let .local(name):
             switch name {
             case .todoList, .todoWrite:
@@ -226,7 +236,11 @@ actor ToolRunner {
 
     /// kwwk tool definitions for the §7 tools, then wrapped MCP tools, then
     /// the tools of the agent tool extensions offered.
-    nonisolated func agentTools(mcp: [AgentTool], extensions: [OfferedToolExtension] = []) -> [AgentTool] {
+    nonisolated func agentTools(
+        mcp: [AgentTool],
+        extensions: [OfferedToolExtension] = [],
+        plugins: [(binding: PluginToolBinding, description: String, parameters: KWWKAI.JSONValue)] = [],
+    ) -> [AgentTool] {
         let offered = AgentToolName.allCases.filter { !project.isTemporary || !$0.isProjectOnly }
         var tools = offered.map { name in
             AgentTool(
@@ -282,6 +296,26 @@ actor ToolRunner {
             agentTool.omitsBlankOptionalArguments = true
             tools.append(agentTool)
         }
+        let allPlugins = AgentPluginClient.creatorDefinitions() + plugins
+        for item in allPlugins {
+            let binding = item.binding
+            var agentTool = AgentTool(
+                name: binding.name,
+                label: binding.name,
+                description: item.description,
+                parameters: ToolReason.adding(to: item.parameters),
+            ) { id, args, cancellation, _ in
+                try await self.run(
+                    .plugin(binding),
+                    toolCallID: id,
+                    arguments: ToolReason.removing(from: args),
+                    cancellation: cancellation,
+                    mcp: nil,
+                )
+            }
+            agentTool.omitsBlankOptionalArguments = true
+            tools.append(agentTool)
+        }
         return tools
     }
 
@@ -329,11 +363,11 @@ actor ToolRunner {
         cancellation: CancellationHandle?,
         mcp: (@Sendable (JSONValue) async throws -> AgentToolResult)?,
     ) async throws -> AgentToolResult {
-        let arguments = switch tool {
+        var arguments = switch tool {
         case let .local(name): ToolArguments.normalized(arguments, for: name)
         // The host holds the arguments to the extension's own schema.
         case let .toolExtension(tool): ToolArguments.normalized(arguments, keeping: tool.required)
-        case .mcp: arguments
+        case .mcp, .plugin: arguments
         }
         // Before the gate: a workspace that declares no build has nothing to
         // run or approve.
@@ -356,19 +390,30 @@ actor ToolRunner {
         case let .local(name): name.rawValue
         case let .mcp(name): name
         case let .toolExtension(tool): tool.name
+        case let .plugin(binding): binding.name
         }
-        // A conversation opened with a delegation brief answers to the host's
-        // plan before anything else happens: the snapshot now, the closed tool
-        // policy, then the host's own admission at that revision. The plan
-        // tool is how the agent reads and reports its step, so it carries its
-        // own action and is not admitted here.
-        var admission: (ticket: DelegationTicket, tool: String, path: String?)?
-        if delegationBrief != nil, !Self.isDelegationPlan(tool) {
-            let path = try delegationWritePath(tool, arguments: arguments)
-            if let ticket = try await delegationAdmission(tool: toolName, path: path) {
-                admission = (ticket, toolName, path)
+        let isCreatorPluginTool: Bool = if case let .plugin(binding) = tool { binding.isCreatorTool } else { false }
+        if !isCreatorPluginTool {
+            let preOutcome = await pluginClient.runHook(
+                event: .preToolUse,
+                payload: .object([
+                    "tool": .string(toolName),
+                    "toolCallID": .string(toolCallID),
+                    "projectID": .string(project.id),
+                    "arguments": AgentPluginClient.convertToCore(arguments),
+                ])
+            )
+            if preOutcome.blocked {
+                let reason = preOutcome.reason ?? "Blocked by an active Luros plugin."
+                journal?.note(ToolCallOutcome(.denied, "plugin PreToolUse hook refused it: \(reason)"), for: toolCallID)
+                throw ToolDeniedError(message: "refused by plugin: \(reason)")
+            }
+            if let modified = preOutcome.modifiedArguments {
+                arguments = AgentPluginClient.convertToKWWK(modified)
             }
         }
+        // A delegated conversation is an ordinary conversation: its opener's
+        // brief records what was asked for, and nothing gates a call on it.
         // A grant for an extension's tool holds for the version it was
         // given for: an upgrade mid-session asks again.
         let bound: String? = if case let .toolExtension(tool) = tool {
@@ -399,7 +444,6 @@ actor ToolRunner {
         }
         let hostRefusal = "Luros could not confirm that this command is one of your approved presets. Review it before running."
         let evidence: ApprovalEvidence
-        var asked = false
         switch policy.evaluate(facts, root: root) {
         case let .allow(allowed):
             evidence = allowed
@@ -407,22 +451,33 @@ actor ToolRunner {
             journal?.note(ToolCallOutcome(.denied, "the approval policy refused it: \(reason)"), for: toolCallID)
             throw ToolDeniedError(message: "refused: \(reason)\(readOnlyNote(tool))")
         case let .ask(reason, detail):
-            asked = true
             evidence = try await ask(reason, detail)
         }
         try cancellation?.throwIfCancelled()
-        // The user was asked, and the plan may have moved meanwhile: the
-        // approval belongs to the revision the call was admitted at, and the
-        // host refuses a stale one.
-        if asked, let admission {
-            try await readmit(admission.ticket, tool: admission.tool, path: admission.path)
-        }
 
         if let mcp {
-            return try await mcp(arguments)
+            let raw = try await mcp(arguments)
+            return await applyPostToolHook(toolName: toolName, toolCallID: toolCallID, arguments: arguments, result: raw, skipHook: false)
         }
         if case let .toolExtension(tool) = tool {
-            return try await runExtension(tool, arguments: arguments, cancellation: cancellation)
+            let raw = try await runExtension(tool, arguments: arguments, cancellation: cancellation)
+            return await applyPostToolHook(toolName: toolName, toolCallID: toolCallID, arguments: arguments, result: raw, skipHook: false)
+        }
+        if case let .plugin(binding) = tool {
+            let outcome = try await pluginClient.callTool(
+                binding: binding,
+                arguments: arguments,
+                projectID: project.id,
+                sessionID: sessionID
+            )
+            if let card = outcome.card {
+                try? await record?(.pluginCard(card))
+            }
+            if outcome.isError {
+                throw ToolDeniedError(message: outcome.text)
+            }
+            let raw = AgentToolResult(content: [.text(TextContent(text: outcome.text))])
+            return await applyPostToolHook(toolName: toolName, toolCallID: toolCallID, arguments: arguments, result: raw, skipHook: binding.isCreatorTool)
         }
         guard case let .local(name) = tool else { throw ToolDeniedError(message: "unknown tool") }
         var context = HostCallContext(
@@ -432,13 +487,14 @@ actor ToolRunner {
             approval: evidence,
         )
         do {
-            return try await execute(
+            let raw = try await execute(
                 name,
                 arguments: arguments,
                 facts: facts,
                 context: context,
                 cancellation: cancellation,
             )
+            return await applyPostToolHook(toolName: toolName, toolCallID: toolCallID, arguments: arguments, result: raw, skipHook: false)
         } catch let refusal as HostRefusedPresetError {
             // The host's preset rule is the one that counts: where it does
             // not count this call, the user decides, as for any command no
@@ -449,17 +505,48 @@ actor ToolRunner {
             guard case .preset = evidence, let command = facts.command else { throw refusal }
             context.approval = try await ask(hostRefusal, .command(command))
             try cancellation?.throwIfCancelled()
-            if let admission {
-                try await readmit(admission.ticket, tool: admission.tool, path: admission.path)
-            }
-            return try await execute(
+            let raw = try await execute(
                 name,
                 arguments: arguments,
                 facts: facts,
                 context: context,
                 cancellation: cancellation,
             )
+            return await applyPostToolHook(toolName: toolName, toolCallID: toolCallID, arguments: arguments, result: raw, skipHook: false)
         }
+    }
+
+    private func applyPostToolHook(
+        toolName: String,
+        toolCallID: String,
+        arguments: JSONValue,
+        result: AgentToolResult,
+        skipHook: Bool
+    ) async -> AgentToolResult {
+        guard !skipHook else { return result }
+        let outputText = result.content.compactMap { block -> String? in
+            if case let .text(t) = block { return t.text }
+            return nil
+        }.joined(separator: "\n")
+        let outcome = await pluginClient.runHook(
+            event: .postToolUse,
+            payload: .object([
+                "tool": .string(toolName),
+                "toolCallID": .string(toolCallID),
+                "projectID": .string(project.id),
+                "arguments": AgentPluginClient.convertToCore(arguments),
+                "output": .string(outputText),
+            ])
+        )
+        if let card = outcome.card {
+            try? await record?(.pluginCard(card))
+        }
+        if let modified = outcome.modifiedOutput {
+            var updated = result
+            updated.content = [.text(TextContent(text: modified))]
+            return updated
+        }
+        return result
     }
 
     /// Asks the user about one call — unless it is one they approved for
@@ -587,10 +674,9 @@ actor ToolRunner {
         context: HostCallContext,
         cancellation: CancellationHandle?,
     ) async throws -> AgentToolResult {
-        let files = ProjectFileTools(
-            root: root,
-            confinedWriter: delegationBrief == nil ? nil : ConfinedWriter(rootPath: root.path),
-        )
+        // A delegated conversation writes like any other: its opener's brief
+        // records the work, and confines nothing.
+        let files = ProjectFileTools(root: root)
         switch name {
         case .todoList, .todoWrite:
             guard let todos else { throw ToolDeniedError(message: "Todo storage is unavailable.") }

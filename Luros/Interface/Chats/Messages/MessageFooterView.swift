@@ -14,7 +14,7 @@ final class MessageFooterView: UIView {
     static let buttonSize: CGFloat = 28
     private static let labelSpacing: CGFloat = 8
     private static let iconSpacing: CGFloat = 2
-    private static let buttonSpacing: CGFloat = 2
+    private static let buttonSpacing: CGFloat = 8
 
     /// The line's height, the same for every message.
     static var height: CGFloat {
@@ -35,9 +35,9 @@ final class MessageFooterView: UIView {
     private let cacheLabel = UILabel()
     private let durationIcon = MessageFooterView.icon("clock")
     private let durationLabel = UILabel()
-    private let copyButton = UIButton(type: .system)
-    private let rewindButton = UIButton(type: .system)
-    private let moreButton = UIButton(type: .system)
+    private let copyButton = HitExpandedButton(type: .system)
+    private let rewindButton = HitExpandedButton(type: .system)
+    private let moreButton = HitExpandedButton(type: .system)
     private var copiedMessage: UUID?
     private var shownMessage: UUID?
     private var copyReset: DispatchWorkItem?

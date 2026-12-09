@@ -307,6 +307,7 @@ private final class ChoiceRow: UIControl {
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
         titleLabel.numberOfLines = 0
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detailLabel.text = detail
         detailLabel.font = .preferredFont(forTextStyle: .footnote)
         detailLabel.adjustsFontForContentSizeCategory = true
@@ -423,6 +424,9 @@ final class QuotaSheetController: UITableViewController {
         var title: String
         var value: String? = nil
         var detail: String? = nil
+        /// A usage window's spent share, 0…100: drawn as a bar rather than as
+        /// a bare figure, which is easier to take in at a glance.
+        var progress: Decimal? = nil
     }
 
     private struct Section {
@@ -478,6 +482,7 @@ final class QuotaSheetController: UITableViewController {
         refreshControl?.addTarget(self, action: #selector(luros_pulled), for: .valueChanged)
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 52
+        tableView.register(QuotaWindowCell.self, forCellReuseIdentifier: "window")
         reload()
     }
 
@@ -565,6 +570,7 @@ final class QuotaSheetController: UITableViewController {
                         title: window.label,
                         value: QuotaFormatting.percentText(window.usedPercent),
                         detail: detail,
+                        progress: window.usedPercent,
                     )
                 }
                 sections.append(Section(title: String(localized: "Usage Windows"), rows: rows))
@@ -602,6 +608,13 @@ final class QuotaSheetController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let row = sections[indexPath.section].rows[indexPath.row]
+        if let progress = row.progress {
+            let cell = tableView.dequeueReusableCell(withIdentifier: "window", for: indexPath)
+                as? QuotaWindowCell ?? QuotaWindowCell(style: .default, reuseIdentifier: "window")
+            cell.configure(title: row.title, value: row.value ?? "", detail: row.detail, usedPercent: progress)
+            cell.selectionStyle = .none
+            return cell
+        }
         let cell = tableView.dequeueReusableCell(withIdentifier: "row")
             ?? UITableViewCell(style: row.detail == nil ? .value1 : .subtitle, reuseIdentifier: "row")
         var content = row.detail == nil
@@ -612,5 +625,120 @@ final class QuotaSheetController: UITableViewController {
         cell.contentConfiguration = content
         cell.selectionStyle = .none
         return cell
+    }
+}
+
+
+/// One usage window as a bar: how much of it is spent, read at a glance, with
+/// the figure it was taken from at the right and what is left, and when the
+/// window resets, under it. VoiceOver reads the three as one row and the bar
+/// is not a stop of its own.
+private final class QuotaWindowCell: UITableViewCell {
+    private static let barHeight: CGFloat = 6
+
+    private let titleLabel = UILabel()
+    private let percentLabel = UILabel()
+    private let track = UIView()
+    private let fill = UIView()
+    private let detailLabel = UILabel()
+    private var fraction: CGFloat = 0
+    private var barColor: UIColor = .systemGreen
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+
+        titleLabel.font = .preferredFont(forTextStyle: .body)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.textColor = .label
+        titleLabel.numberOfLines = 0
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        contentView.addSubview(titleLabel)
+
+        percentLabel.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+        percentLabel.adjustsFontForContentSizeCategory = true
+        percentLabel.textAlignment = .right
+        percentLabel.setContentHuggingPriority(.required, for: .horizontal)
+        percentLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        contentView.addSubview(percentLabel)
+
+        track.backgroundColor = UIColor.separator.withAlphaComponent(0.4)
+        track.layer.cornerRadius = Self.barHeight / 2
+        track.layer.cornerCurve = .continuous
+        track.clipsToBounds = true
+        track.isAccessibilityElement = false
+        contentView.addSubview(track)
+
+        fill.layer.cornerRadius = Self.barHeight / 2
+        fill.layer.cornerCurve = .continuous
+        track.addSubview(fill)
+
+        detailLabel.font = .preferredFont(forTextStyle: .caption2)
+        detailLabel.adjustsFontForContentSizeCategory = true
+        detailLabel.textColor = .secondaryLabel
+        detailLabel.numberOfLines = 0
+        contentView.addSubview(detailLabel)
+
+        titleLabel.snp.makeConstraints { make in
+            make.top.equalToSuperview().offset(12)
+            make.leading.equalToSuperview().offset(16)
+        }
+        percentLabel.snp.makeConstraints { make in
+            make.centerY.equalTo(titleLabel)
+            make.trailing.equalToSuperview().offset(-16)
+            make.leading.greaterThanOrEqualTo(titleLabel.snp.trailing).offset(8)
+        }
+        track.snp.makeConstraints { make in
+            make.top.equalTo(titleLabel.snp.bottom).offset(8)
+            make.leading.equalToSuperview().offset(16)
+            make.trailing.equalToSuperview().offset(-16)
+            make.height.equalTo(Self.barHeight)
+        }
+        detailLabel.snp.makeConstraints { make in
+            make.top.equalTo(track.snp.bottom).offset(6)
+            make.leading.equalToSuperview().offset(16)
+            make.trailing.equalToSuperview().offset(-16)
+            make.bottom.equalToSuperview().offset(-12)
+        }
+
+        isAccessibilityElement = true
+        accessibilityTraits = .staticText
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("Use init(style:reuseIdentifier:)")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The fill is the spent share, so a window near its end reads as a
+        // full bar in the warning colour.
+        fill.frame = CGRect(x: 0, y: 0, width: track.bounds.width * fraction, height: track.bounds.height)
+        fill.backgroundColor = barColor
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        fraction = 0
+        barColor = .systemGreen
+        setNeedsLayout()
+    }
+
+    func configure(title: String, value: String, detail: String?, usedPercent: Decimal) {
+        titleLabel.text = title
+        percentLabel.text = value
+        detailLabel.text = detail
+        detailLabel.isHidden = detail?.isEmpty != false
+        let percent = NSDecimalNumber(decimal: max(0, min(100, usedPercent))).doubleValue
+        fraction = CGFloat(percent / 100)
+        barColor = switch percent {
+        case 95...: .systemRed
+        case 75...: .systemOrange
+        default: .systemGreen
+        }
+        percentLabel.textColor = barColor
+        accessibilityLabel = title
+        accessibilityValue = [value, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        setNeedsLayout()
     }
 }

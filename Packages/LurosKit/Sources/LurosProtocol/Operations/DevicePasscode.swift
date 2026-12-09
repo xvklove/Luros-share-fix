@@ -8,11 +8,14 @@ import Foundation
 // hands it to icli's `device passcode unlock` on standard input, never in
 // argv, a file, an event, a log or a reply. It is usable only once a test
 // that calls that command line has unlocked the device with it; one that
-// fails saves nothing, and a later rejection removes it. Every attempt runs
-// with `--max-failures 1` after icli's own status read zero failed attempts,
-// so Luros never makes a second attempt before a person (or a right
-// passcode) has unlocked the device: a device that erases itself after ten
-// failures, or delays entry from the fifth, is never brought near either.
+// fails saves nothing, and a later rejection removes it. One attempt runs
+// under icli's `--max-failures`, which is the device's own failed-attempt
+// count plus one, and nothing is tried once `failureCeiling` failures are on
+// record (owner, 2026-11-30): the count iOS keeps is not cleared on every
+// device by a person unlocking it, and a rule that tried nothing while one
+// was on record left the feature unusable after a single mistype. iOS delays
+// passcode entry from the fifth failure and erases after the tenth, so the
+// ceiling stops one below the delay and six below the erase.
 // The three operations are the app's alone (CallerPolicy), and the console
 // refuses `devicePasscodeSave` before sending it.
 
@@ -21,9 +24,18 @@ public enum DevicePasscode {
     /// The `uiAction` `press` that unlocks: wake, the saved passcode when the
     /// device's keybag is locked, then the Home Screen.
     public static let unlockButton = "unlock"
-    /// icli's `--max-failures` for every attempt: nothing is tried while any
-    /// failed attempt is on record, the user's own mistypes included.
-    public static let maximumFailures = 1
+    /// The most failed passcode attempts the device may have on record when
+    /// Luros tries: iOS delays passcode entry from the fifth and erases after
+    /// the tenth, so Luros stops here, one below the delay.
+    public static let failureCeiling = 4
+
+    /// icli's `--max-failures` for one attempt on a device with
+    /// `failedAttempts` on record. Its own guard tries only while the count
+    /// is below this, so one more failure is allowed and no more, and the
+    /// count can never pass `failureCeiling` however often a person retries.
+    public static func maximumFailures(failedAttempts: Int) -> Int {
+        max(1, min(failureCeiling, failedAttempts + 1))
+    }
     /// What icli reads: the first line of its standard input, 1–128 bytes.
     public static let maximumBytes = 128
 

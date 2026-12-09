@@ -7,17 +7,17 @@ import Foundation
 /// and Save from Settings, and the unlock an agent presses.
 ///
 /// Nothing here may lock the device out. Before any attempt, icli's status
-/// must read zero failed attempts on the device's own counter (which only a
-/// successful unlock clears), no back-off and no block, and the attempt
-/// itself runs with icli's `--max-failures 1`, which checks the same again
-/// under icli's lock on its ledger. So an attempt is made only while no
-/// failure is on record, and a wrong passcode costs one attempt, after which
-/// nothing more is tried — by this process, another luros-diagnostics or a
-/// script running icli — until a person unlocks the device. On top of that,
-/// a passcode is kept only once a test unlocked the device with it; it is
-/// marked `attempting` before each use and dropped unless that use is seen
-/// to unlock or to try nothing, so a rejection, a crash or a kill mid-attempt
-/// leaves no passcode to try again. One call at a time, in this process.
+/// must read fewer than `DevicePasscode.failureCeiling` failed attempts on
+/// the device's own counter, no back-off and no block, and the attempt runs
+/// with icli's `--max-failures` at that count plus one, which checks the same
+/// again under icli's lock on its ledger: no status read allows more than one
+/// more failure, so the count can only reach the ceiling through attempts a
+/// person asked for, and iOS's delay from the fifth failure and erase after
+/// the tenth stay a margin away. A passcode is kept only once a test unlocked
+/// the device with it; it is marked `attempting` before each use and dropped
+/// unless that use is seen to unlock or to try nothing, so a rejection, a
+/// crash or a kill mid-attempt leaves no passcode to try again. One call at a
+/// time, in this process.
 struct DeviceUnlock: Sendable {
     let diagnostics: Diagnostics
     let keybag: any PasscodeKeybag
@@ -121,7 +121,10 @@ struct DeviceUnlock: Sendable {
             return (.refused, refusal)
         }
 
-        let answer = keybag.unlock(passcode: passcode)
+        let answer = keybag.unlock(
+            passcode: passcode,
+            maximumFailures: DevicePasscode.maximumFailures(failedAttempts: locked.failedAttempts ?? 0),
+        )
         switch answer.outcome {
         case .unlocked(attempted: true):
             do {
@@ -228,8 +231,9 @@ struct DeviceUnlock: Sendable {
                 reason: .devicePasscodeRefused,
             )
         }
-        // icli would refuse too (`--max-failures 1`). Only a Test and Save,
-        // a passcode the user types, clears icli's ledger; an unlock never.
+        // icli would refuse too (`--max-failures` at the count plus one, and
+        // its ledger). Only a Test and Save, a passcode the user types,
+        // clears icli's ledger; an unlock never.
         if status.ledgerFailures > 0 {
             throw LurosError(
                 .conflict,
@@ -239,7 +243,10 @@ struct DeviceUnlock: Sendable {
         }
         // Marked first: an attempt whose end nobody sees drops the passcode.
         try store.write(SavedPasscode(passcode: saved.passcode, stage: .attempting))
-        let answer = keybag.unlock(passcode: saved.passcode)
+        let answer = keybag.unlock(
+            passcode: saved.passcode,
+            maximumFailures: DevicePasscode.maximumFailures(failedAttempts: status.failedAttempts ?? 0),
+        )
         switch answer.outcome {
         case .unlocked:
             clearMark(saved)

@@ -157,6 +157,9 @@ final class EditMessageSheet: UIViewController, UITextViewDelegate, UIAdaptivePr
     private let onCancel: (() -> Void)?
     @objc dynamic private var completed = false
     @objc dynamic private var committing = false
+    /// The keyboard's frame notifications: what it covers is inset into the
+    /// text, and the sheet grows so the words at the bottom are reachable.
+    private var keyboardObservers: [NSObjectProtocol] = []
     /// A queue edit stays on screen if its atomic host update fails.
     var onCommit: ((String) async throws -> Void)?
 
@@ -189,6 +192,18 @@ final class EditMessageSheet: UIViewController, UITextViewDelegate, UIAdaptivePr
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         textView.delegate = self
         textView.accessibilityLabel = title
+        // A drag on the text puts the keyboard away, and so does Done: a
+        // keyboard with no way out covers the line being edited.
+        textView.keyboardDismissMode = .interactive
+        let toolbar = UIToolbar()
+        toolbar.sizeToFit()
+        toolbar.items = [
+            UIBarButtonItem(systemItem: .flexibleSpace),
+            UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+                self?.textView.resignFirstResponder()
+            }),
+        ]
+        textView.inputAccessoryView = toolbar
         view.addSubview(textView)
         textView.snp.makeConstraints { make in
             make.edges.equalTo(view.safeAreaLayoutGuide)
@@ -231,6 +246,47 @@ final class EditMessageSheet: UIViewController, UITextViewDelegate, UIAdaptivePr
         saveItem = save
         navigationItem.rightBarButtonItem = save
         updateSave()
+
+        let center = NotificationCenter.default
+        keyboardObservers = [
+            center.addObserver(
+                forName: UIResponder.keyboardWillChangeFrameNotification,
+                object: nil,
+                queue: .main,
+            ) { [weak self] note in self?.keyboardWillChange(note) },
+            center.addObserver(
+                forName: UIResponder.keyboardWillHideNotification,
+                object: nil,
+                queue: .main,
+            ) { [weak self] _ in self?.setKeyboardOverlap(0) },
+        ]
+    }
+
+    deinit {
+        for observer in keyboardObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    /// The keyboard covers the bottom of the text view. The text gets that
+    /// much inset — so its last lines and the caret scroll above the keyboard
+    /// rather than under it — and a medium sheet grows to its large detent,
+    /// which is the room editing a long answer needs.
+    @objc dynamic private func keyboardWillChange(_ note: Notification) {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let covered = textView.convert(frame, from: nil)
+        setKeyboardOverlap(max(0, textView.bounds.maxY - covered.minY))
+        if let sheet = navigationController?.sheetPresentationController,
+           sheet.selectedDetentIdentifier != .large {
+            sheet.animateChanges { sheet.selectedDetentIdentifier = .large }
+        }
+    }
+
+    @objc dynamic private func setKeyboardOverlap(_ overlap: CGFloat) {
+        textView.contentInset.bottom = overlap
+        textView.verticalScrollIndicatorInsets.bottom = overlap
+        guard overlap > 0 else { return }
+        textView.scrollRangeToVisible(textView.selectedRange)
     }
 
     override func viewDidAppear(_ animated: Bool) {

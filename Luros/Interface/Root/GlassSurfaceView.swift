@@ -12,7 +12,10 @@ import UIKit
 /// no corner stays `systemChromeMaterial`, the panel edge it always was.
 final class GlassSurfaceView: UIView {
     private let glassHost = GlassHost()
+    private var effectView: UIVisualEffectView?
+    private let opaqueFallback = UIView()
     private let radius: CGFloat
+    private var observers: [NSObjectProtocol] = []
 
     /// `material` is the blur a corner-less surface falls back to before iOS
     /// 26, where there is no glass: the panels want the chrome one, a drawer
@@ -20,6 +23,14 @@ final class GlassSurfaceView: UIView {
     init(cornerRadius: CGFloat = 0, material: UIBlurEffect.Style = .systemChromeMaterial) {
         radius = cornerRadius
         super.init(frame: .zero)
+
+        opaqueFallback.isUserInteractionEnabled = false
+        opaqueFallback.layer.cornerRadius = cornerRadius
+        opaqueFallback.layer.cornerCurve = .continuous
+        opaqueFallback.clipsToBounds = cornerRadius > 0
+        opaqueFallback.isHidden = true
+        addSubview(opaqueFallback)
+        opaqueFallback.snp.makeConstraints { $0.edges.equalToSuperview() }
 
         if #available(iOS 26, *) {
             let effect = UIVisualEffectView()
@@ -29,6 +40,7 @@ final class GlassSurfaceView: UIView {
             effect.clipsToBounds = true
             addSubview(effect)
             effect.snp.makeConstraints { $0.edges.equalToSuperview() }
+            effectView = effect
         } else if cornerRadius > 0 {
             glassHost.isUserInteractionEnabled = false
             glassHost.radius = cornerRadius
@@ -36,7 +48,7 @@ final class GlassSurfaceView: UIView {
             addSubview(glassHost)
             glassHost.snp.makeConstraints { $0.edges.equalToSuperview() }
             GlassRenderer.shared.prepare { [weak self] in
-                self?.glassHost.isHidden = false
+                self?.applyAccessibilityAppearance()
                 self?.glassHost.setNeedsLayout()
             }
         } else {
@@ -44,13 +56,57 @@ final class GlassSurfaceView: UIView {
             effect.effect = UIBlurEffect(style: material)
             addSubview(effect)
             effect.snp.makeConstraints { $0.edges.equalToSuperview() }
+            effectView = effect
         }
         isUserInteractionEnabled = false
+
+        observers = [
+            NotificationCenter.default.addObserver(
+                forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+                object: nil,
+                queue: .main,
+            ) { [weak self] _ in
+                self?.applyAccessibilityAppearance()
+            },
+        ]
+        applyAccessibilityAppearance()
+    }
+
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("Use init(cornerRadius:)")
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        applyAccessibilityAppearance()
+    }
+
+    @objc private dynamic func applyAccessibilityAppearance() {
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        let highContrast = traitCollection.accessibilityContrast == .high
+        let pixel = Hairline.length(for: self)
+
+        opaqueFallback.isHidden = !reduceTransparency
+        if reduceTransparency {
+            opaqueFallback.backgroundColor = radius > 0 ? .secondarySystemGroupedBackground : .systemBackground
+            opaqueFallback.layer.borderWidth = (radius > 0 || highContrast) ? pixel : 0
+            opaqueFallback.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        } else {
+            opaqueFallback.layer.borderWidth = 0
+        }
+
+        effectView?.isHidden = reduceTransparency
+        if radius > 0, effectView == nil {
+            glassHost.isHidden = reduceTransparency || !GlassRenderer.shared.isReady
+            glassHost.syncDisplayLink()
+        }
     }
 }
 
@@ -58,10 +114,12 @@ final class GlassSurfaceView: UIView {
 /// kept as sublayers of the same view, so the backdrop sits right behind the
 /// Metal sheet and Metal samples what it draws.
 private final class GlassHost: UIView {
-    var radius: CGFloat = 0
+    @objc dynamic var radius: CGFloat = 0
     private var backdropLayer: CALayer?
     private let metalHost = MetalHost()
+    private let renderCache = GlassRenderer.SurfaceCache()
     private var link: CADisplayLink?
+    private var observers: [NSObjectProtocol] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -74,6 +132,38 @@ private final class GlassHost: UIView {
         metalHost.isUserInteractionEnabled = false
         addSubview(metalHost)
         metalHost.snp.makeConstraints { $0.edges.equalToSuperview() }
+
+        observers = [
+            NotificationCenter.default.addObserver(
+                forName: UIAccessibility.reduceMotionStatusDidChangeNotification,
+                object: nil,
+                queue: .main,
+            ) { [weak self] _ in
+                self?.syncDisplayLink()
+                self?.drawOnce()
+            },
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main,
+            ) { [weak self] _ in
+                self?.stopDisplayLink()
+            },
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main,
+            ) { [weak self] _ in
+                self?.syncDisplayLink()
+            },
+        ]
+    }
+
+    deinit {
+        link?.invalidate()
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     @available(*, unavailable)
@@ -83,24 +173,51 @@ private final class GlassHost: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil {
-            link?.invalidate()
-            link = nil
+        syncDisplayLink()
+        setNeedsLayout()
+    }
+
+    @objc dynamic func syncDisplayLink() {
+        let shouldPoll = window != nil
+            && !isHidden
+            && !UIAccessibility.isReduceTransparencyEnabled
+            && !UIAccessibility.isReduceMotionEnabled
+            && UIApplication.shared.applicationState != .background
+        if !shouldPoll {
+            stopDisplayLink()
             return
         }
         if link == nil {
             let link = CADisplayLink(target: self, selector: #selector(tick))
-            link.preferredFramesPerSecond = 60
+            link.preferredFramesPerSecond = 30
             link.add(to: .main, forMode: .common)
             self.link = link
         }
-        setNeedsLayout()
     }
 
-    @objc private func tick() {
-        guard let metal = metalHost.layer as? CAMetalLayer,
-              !isHidden,
-              alpha > 0.01,
+    @objc private dynamic func stopDisplayLink() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private dynamic var effectivelyVisible: Bool {
+        guard window != nil, bounds.width > 0, bounds.height > 0 else { return false }
+        var current: UIView? = self
+        while let view = current {
+            if view.isHidden || view.alpha <= 0.01 { return false }
+            current = view.superview
+        }
+        return true
+    }
+
+    @objc private dynamic func tick() {
+        drawOnce()
+    }
+
+    @objc private dynamic func drawOnce() {
+        guard effectivelyVisible,
+              !UIAccessibility.isReduceTransparencyEnabled,
+              let metal = metalHost.layer as? CAMetalLayer,
               GlassRenderer.shared.isReady,
               let backdrop = backdropLayer,
               let window
@@ -114,7 +231,8 @@ private final class GlassHost: UIView {
                 scale: scale,
                 dark: traitCollection.userInterfaceStyle == .dark
             ),
-            into: metal
+            into: metal,
+            cache: renderCache
         )
     }
 
@@ -132,6 +250,7 @@ private final class GlassHost: UIView {
             width: max(1, bounds.width * scale),
             height: max(1, bounds.height * scale)
         )
+        drawOnce()
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {

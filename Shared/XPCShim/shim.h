@@ -8,7 +8,19 @@
 // Keep only the ones the project uses — an accessor nobody calls is a line to
 // maintain — and add one when a call site needs it.
 
+#include <notify.h>
+#include <spawn.h>
 #include <xpc/xpc.h>
+
+static inline uint32_t app_notify_post(const char *name) { return notify_post(name); }
+
+static inline int16_t app_posix_spawn_setsid_flag(void) {
+#ifdef POSIX_SPAWN_SETSID
+    return (int16_t)POSIX_SPAWN_SETSID;
+#else
+    return (int16_t)POSIX_SPAWN_SETPGROUP;
+#endif
+}
 
 static inline xpc_type_t app_xpc_type_array(void) { return XPC_TYPE_ARRAY; }
 static inline xpc_type_t app_xpc_type_bool(void) { return XPC_TYPE_BOOL; }

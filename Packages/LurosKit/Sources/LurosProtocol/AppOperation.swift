@@ -31,6 +31,9 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case projectCreate
     case projectCheck
     case projectRename
+    /// The Distribute page's obfuscation quick switch: writes or removes the
+    /// preset members of `configurations.<configuration>.obfuscation`.
+    case projectConfigureObfuscation
     case projectDelete
 
     case buildStart
@@ -148,6 +151,8 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case gitBranchRename
     case gitMerge
     case gitMergeAbort
+    /// Settles the conflicts of a merge by keeping this branch's side.
+    case gitMergeKeepOurs
     case gitTagCreate
     case gitTagDelete
     case gitLog
@@ -197,6 +202,11 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case storageUsage
     case storagePurge
 
+    /// Full-stack JS plugin host process supervision (`Luros --plugin-host`).
+    case pluginHostEnsure
+    case pluginHostRestart
+    case pluginHostStatus
+
     /// Which `Operations/<Domain>.swift` and `Dispatch/<Domain>Handler.swift`
     /// own the operation.
     public var domain: OperationDomain {
@@ -205,7 +215,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .toolchainStatus, .toolchainCatalog, .toolchainSetup, .toolchainRemove, .toolchainSelfTest, .toolchainSetDefault: .toolchain
         case .sdkList, .sdkImport, .sdkRemove: .sdk
         case .environmentAttach, .environmentCancel, .developmentTools: .environment
-        case .extensionList, .projectCreate, .projectCheck, .projectRename, .projectDelete: .project
+        case .extensionList, .projectCreate, .projectCheck, .projectRename, .projectConfigureObfuscation, .projectDelete: .project
         case .buildStart, .buildAttach, .buildCancel: .build
         case .installPackage, .removePackage, .installationList, .applicationList, .applicationRemove,
              .respring, .approvalDigestState: .install
@@ -228,7 +238,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
              .gitPush, .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove, .gitRepositoryCreate,
              .gitIssueCreate, .gitIssue, .gitPullRequest, .gitSquash, .gitRemoteList, .gitRemoteSet, .gitRemoteRemove, .gitResetPreview,
              .gitResetToRemote, .gitBranches, .gitBranchCreate, .gitBranchCheckout, .gitBranchDelete,
-             .gitBranchRename, .gitMerge, .gitMergeAbort, .gitTagCreate, .gitTagDelete, .gitLog,
+             .gitBranchRename, .gitMerge, .gitMergeAbort, .gitMergeKeepOurs, .gitTagCreate, .gitTagDelete, .gitLog,
              .gitCommitDetail, .gitCommitFileDiff, .gitFileVersions, .gitRestore, .gitDeletePaths,
              .gitIgnoreAppend, .gitReset, .gitStashList, .gitStashSave, .gitStashApply, .gitStashDrop,
              .gitStashClear, .gitCheckpointSave, .gitCheckpointRestore:
@@ -241,6 +251,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .channelStatus, .channelSignIn, .channelVerifyCode, .channelConfigure, .channelSignOut:
             .channel
         case .storageUsage, .storagePurge: .storage
+        case .pluginHostEnsure, .pluginHostRestart, .pluginHostStatus: .plugins
         }
     }
 
@@ -264,6 +275,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .projectCreate: ProjectCreateRequest.self
         case .projectCheck: ProjectCheckRequest.self
         case .projectRename: ProjectRenameRequest.self
+        case .projectConfigureObfuscation: ProjectConfigureObfuscationRequest.self
         case .projectDelete: ProjectDeleteRequest.self
         case .buildStart: BuildStartRequest.self
         case .buildAttach: BuildAttachRequest.self
@@ -362,6 +374,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .gitBranchRename: GitBranchRenameRequest.self
         case .gitMerge: GitMergeRequest.self
         case .gitMergeAbort: GitMergeAbortRequest.self
+        case .gitMergeKeepOurs: GitMergeKeepOursRequest.self
         case .gitTagCreate: GitTagCreateRequest.self
         case .gitTagDelete: GitTagDeleteRequest.self
         case .gitLog: GitLogRequest.self
@@ -400,6 +413,9 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .channelSignOut: ChannelSignOutRequest.self
         case .storageUsage: StorageUsageRequest.self
         case .storagePurge: StoragePurgeRequest.self
+        case .pluginHostEnsure: PluginHostEnsureRequest.self
+        case .pluginHostRestart: PluginHostRestartRequest.self
+        case .pluginHostStatus: PluginHostStatusRequest.self
         }
     }
 }
@@ -424,6 +440,7 @@ public enum OperationDomain: String, Codable, CaseIterable, Sendable {
     case distribution
     case channel
     case storage
+    case plugins
 }
 
 /// A request on the wire. Each operation has exactly one request type, and

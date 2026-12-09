@@ -103,16 +103,15 @@ struct ContextLimitsTests {
                 provider: provider,
                 approval: ApprovalPolicy(mode: .relaxed),
                 dataRoot: home.dataRoot,
-                modelLimits: AgentModelLimits(contextWindow: 50000, maxOutputTokens: 2048),
+                modelParameters: AgentModelParameters(contextWindow: 50000, maxTokens: 2048),
             ),
             backend: MockBackend(),
             digests: MockDigestLedger(),
             credentials: credentials,
         )
         // compaction is said in Luros, at three quarters, against the user's window
-        #expect(await session.automaticCompactionThreshold == 0.75)
         #expect(AgentContextBudget.automaticCompaction == 0.75)
-        #expect(await session.requestUsage.window == 50000)
+        #expect(await session.contextFigure().window == 50000)
 
         try await session.prompt("One", messageID: UUID())
         await session.waitForIdle()
@@ -120,7 +119,7 @@ struct ContextLimitsTests {
         try await session.configure(
             provider: provider,
             thinking: .off,
-            modelLimits: AgentModelLimits(contextWindow: 90000),
+            modelParameters: AgentModelParameters(contextWindow: 90000),
             credentials: credentials,
         )
         try await session.prompt("Two", messageID: UUID())
@@ -214,11 +213,11 @@ struct ContextLimitsTests {
         try await session.prompt("one")
         await session.waitForIdle()
         // a window that puts the conversation a little past half
-        let used = await session.requestUsage.tokens
+        let used = await session.contextFigure().tokens
         try await session.configure(
             provider: provider,
             thinking: .off,
-            modelLimits: AgentModelLimits(contextWindow: used * 100 / 54),
+            modelParameters: AgentModelParameters(contextWindow: used * 100 / 54),
             credentials: credentials,
         )
         try await session.prompt("list the files")
@@ -277,11 +276,11 @@ struct ContextLimitsTests {
             await session.waitForIdle()
         }
         // half full: compacting is allowed, and nothing compacts on its own
-        let used = await session.requestUsage.tokens
+        let used = await session.contextFigure().tokens
         try await session.configure(
             provider: provider,
             thinking: .off,
-            modelLimits: AgentModelLimits(contextWindow: used * 2),
+            modelParameters: AgentModelParameters(contextWindow: used * 2),
             credentials: DeliveredCredentialSource(),
         )
         let before = try await session.log.readTranscript().count
@@ -343,7 +342,7 @@ struct ContextLimitsTests {
         let session = try await openSession(
             home,
             provider: .registered(faux.getModel()),
-            limits: AgentModelLimits(contextWindow: 5_000_000),
+            parameters: AgentModelParameters(contextWindow: 5_000_000),
         )
         try await session.prompt("compact now")
         await session.waitForIdle()
@@ -376,7 +375,7 @@ struct ContextLimitsTests {
     private func openSession(
         _ home: TemporaryHome,
         provider: ProviderConfiguration,
-        limits: AgentModelLimits? = nil,
+        parameters: AgentModelParameters = .init(),
     ) async throws -> AgentSession {
         try await AgentSession(
             configuration: AgentSessionConfiguration(
@@ -384,7 +383,7 @@ struct ContextLimitsTests {
                 provider: provider,
                 approval: ApprovalPolicy(mode: .confirm),
                 dataRoot: home.dataRoot,
-                modelLimits: limits,
+                modelParameters: parameters,
             ),
             backend: MockBackend(),
             digests: MockDigestLedger(),

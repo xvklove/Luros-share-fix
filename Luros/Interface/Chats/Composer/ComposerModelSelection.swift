@@ -112,6 +112,7 @@ struct ComposerModelSelection: Codable, Equatable {
         else { return }
         var seed = Self(
             provider: chosen.provider,
+            storeID: chosen.accountID,
             model: chosen.model,
             supportedEfforts: [],
             supportedTiers: [],
@@ -148,7 +149,7 @@ struct ComposerModelSelection: Codable, Equatable {
     /// The context window and largest reply the reader set for this model
     /// in Model Providers (#68); nil is automatic.
     var limits: AgentModelLimits? {
-        ModelLimitsStore.limits(for: provider, model: model)
+        ModelLimitsStore.limits(for: provider, storeID: storeID, model: model)
     }
 
     static var current: Self? {

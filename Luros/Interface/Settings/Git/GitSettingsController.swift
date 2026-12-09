@@ -342,13 +342,14 @@ final class GitSettingsController: TableController {
             cell.selectionStyle = .none
             return cell
         case let .gitHubAccount(login):
-            return valueCell(String(localized: "Signed In"), login)
+            return valueCell(String(localized: "Signed In"), login, glyph: .account)
         case let .repository(repository):
             let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
             var content = UIListContentConfiguration.stackedValueCell()
             content.text = repository.fullName
             content.secondaryText = repository.sourceURL
             content.secondaryTextProperties.color = .secondaryLabel
+            content.leadingGlyph(.publishing)
 
             cell.contentConfiguration = content
             cell.accessibilityHint = String(localized: "Copies the source address.")
@@ -362,7 +363,7 @@ final class GitSettingsController: TableController {
             ]
             return cell
         case let .credential(credential):
-            return valueCell(credential.host, credential.username)
+            return valueCell(credential.host, credential.username, glyph: .credentials)
         case .gitHubSignIn, .createRepository, .linkRepository, .repositoryCard, .updateRepository:
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             var content = cell.defaultContentConfiguration()
@@ -373,6 +374,14 @@ final class GitSettingsController: TableController {
             case .updateRepository: String(localized: "Update Repository…")
             default: String(localized: "Link Repository…")
             }
+            let glyph: SettingsGlyph = switch row {
+            case .gitHubSignIn: .signIn
+            case .createRepository: .createRepository
+            case .repositoryCard: .repositoryCard
+            case .updateRepository: .refresh
+            default: .linkRepository
+            }
+            content.leadingGlyph(glyph)
             content.textProperties.color = .tintColor
             cell.contentConfiguration = content
             cell.accessibilityTraits.insert(.button)
@@ -387,11 +396,12 @@ final class GitSettingsController: TableController {
         }
     }
 
-    @objc private dynamic func valueCell(_ text: String, _ value: String) -> UITableViewCell {
+    private func valueCell(_ text: String, _ value: String, glyph: SettingsGlyph? = nil) -> UITableViewCell {
         let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         var content = UIListContentConfiguration.valueCell()
         content.text = text
         content.secondaryText = value
+        content.leadingGlyph(glyph)
         content.textProperties.numberOfLines = 1
         content.secondaryTextProperties.numberOfLines = 1
         cell.contentConfiguration = content

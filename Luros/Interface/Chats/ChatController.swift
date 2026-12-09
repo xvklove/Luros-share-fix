@@ -6,6 +6,40 @@ import SPIndicator
 import UIKit
 import os
 
+/// Keep ListView's incremental invalidation, but measure and place its rows
+/// once after the complete streaming batch is installed.
+private final class ChatMessageList: ListView<ChatMessage> {
+    @objc dynamic private var defersLayout = false
+
+    func updateRows(_ rows: [ChatMessage], at indices: [Int]) {
+        guard let first = indices.first else { return }
+        if indices.count == 1 {
+            update(rows[first])
+            return
+        }
+        let wasDeferring = defersLayout
+        defersLayout = true
+        defer {
+            defersLayout = wasDeferring
+            if !wasDeferring {
+                setNeedsLayout()
+                layoutIfNeeded()
+            }
+        }
+        for index in indices { update(rows[index]) }
+    }
+
+    override func layoutContent() {
+        guard !defersLayout else { return }
+        super.layoutContent()
+    }
+
+    override func enqueueReusableRowView(_ view: ListRowView, forRegistrationAt index: Int) {
+        (view as? ChatMessageRow)?.discardEstimatedHeight()
+        super.enqueueReusableRowView(view, forRegistrationAt: index)
+    }
+}
+
 /// The conversation page, the detail column's root while one is picked.
 /// There is one, made once: picking another conversation hands it that
 /// conversation (`use(_:)`), which rolls the title on the bar to the new
@@ -32,10 +66,11 @@ final class ChatController: UIViewController {
     var onOpenGit: (() -> Void)?
     var onNewChat: (() -> Void)?
     private let titleView = ChatTitleView()
-    private var messageList = ListView<ChatMessage>()
+    private var messageList = ChatMessageList(frame: .zero)
     @objc dynamic private var openingQueueEditor = false
     private let composer = ComposerView()
     private let topBlur = ChatTopBlurView()
+    private let pluginBannerView = PluginGlobalBannerView()
     private let chatBackground = ChatBackgroundView()
     /// The line a conversation without messages opens with, in the middle of
     /// the blank area above the composer.
@@ -77,6 +112,35 @@ final class ChatController: UIViewController {
     /// a fast reply has brought its message to the top of the visible area,
     /// or the reader dragged, until the next turn.
     private var followedTurn: UUID?
+    private struct TodoFileStamp: Equatable {
+        let device: NSNumber
+        let inode: NSNumber
+        let modified: Date
+        let size: NSNumber
+
+        init?(_ url: URL) {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let device = attrs[.systemNumber] as? NSNumber,
+                  let inode = attrs[.systemFileNumber] as? NSNumber,
+                  let modified = attrs[.modificationDate] as? Date,
+                  let size = attrs[.size] as? NSNumber else { return nil }
+            self.device = device
+            self.inode = inode
+            self.modified = modified
+            self.size = size
+        }
+    }
+
+    private struct TodoCache {
+        let sessionID: String
+        let stamp: TodoFileStamp
+        let list: TodoList
+    }
+
+    /// Cached `Todos.json` slice for the open session so streaming updates do
+    /// not synchronously read and decode the file on the main thread.
+    private var todoCache: TodoCache?
+
     /// The conversations compacting themselves now, and how full each was
     /// when it last tried, so one fill compacts once.
     private var autoCompacting: Set<UUID> = []
@@ -149,6 +213,7 @@ final class ChatController: UIViewController {
         navigationItem.titleView = titleView
         navigationItem.largeTitleDisplayMode = .never
         let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: nil)
+        more.accessibilityLabel = String(localized: "More")
         more.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self, weak more] completion in
             guard let self, let more, let chat else { completion([]); return }
             ChatActions.menu(
@@ -171,6 +236,19 @@ final class ChatController: UIViewController {
                         ) { [weak self] _ in
                             self?.showTeam()
                         })
+                        var payload: [String: JSONValue] = [:]
+                        if let chat = self.chat {
+                            payload["chatID"] = .string(chat.id.uuidString)
+                            if let project = chat.projectName {
+                                payload["project"] = .string(project)
+                            }
+                        }
+                        items = PluginUISlotManager.shared.applyMenuMutations(
+                            slot: "chat.more",
+                            to: items,
+                            from: self,
+                            contextPayload: payload
+                        )
                     }
                     completion(items)
                 },
@@ -223,6 +301,34 @@ final class ChatController: UIViewController {
         replaceMessageList()
         view.addSubview(topBlur)
 
+        pluginBannerView.isHidden = true
+        pluginBannerView.onAction = { [weak self] item in
+            Task { @MainActor in
+                await PluginUISlotManager.shared.performSlotAction(
+                    pluginID: item.pluginID,
+                    surface: "banner",
+                    targetID: item.bannerID,
+                    from: self
+                )
+            }
+        }
+        view.addSubview(pluginBannerView)
+        pluginBannerView.snp.makeConstraints { make in
+            make.top.equalTo(view.safeAreaLayoutGuide).offset(8)
+            make.centerX.equalTo(view.safeAreaLayoutGuide)
+            make.width.lessThanOrEqualTo(750)
+            make.leading.greaterThanOrEqualTo(view.safeAreaLayoutGuide).offset(16)
+            make.trailing.lessThanOrEqualTo(view.safeAreaLayoutGuide).offset(-16)
+            make.width.equalTo(view.safeAreaLayoutGuide).offset(-32).priority(.low)
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(refreshPluginBanners),
+            name: .lurosPluginUISlotsDidChange,
+            object: nil,
+        )
+        refreshPluginBanners()
+
         composer.delegate = self
         composer.queuePanel.onSteer = { [weak self] message in self?.changeQueue(.steer, messageID: message.id) }
         composer.queuePanel.onRemove = { [weak self] message in self?.changeQueue(.delete, messageID: message.id) }
@@ -266,13 +372,6 @@ final class ChatController: UIViewController {
             guard let self else { return }
             command.run(arguments: arguments, in: self)
         }
-        composer.onRunSkill = { [weak self] skill, arguments in
-            guard let self else { return }
-            // A skill is the turn's instructions: its body is the prompt, with
-            // what was typed after the name where the body asks for it.
-            let prompt = substituteArguments(skill.body, with: arguments)
-            self.sendPrompt(prompt)
-        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(updateModelSelection),
@@ -287,6 +386,12 @@ final class ChatController: UIViewController {
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(accountNamesChanged),
+            name: .accountNamesChanged,
+            object: nil,
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(withdrawNotifications),
             name: UIApplication.didBecomeActiveNotification,
             object: nil,
@@ -295,6 +400,12 @@ final class ChatController: UIViewController {
             self,
             selector: #selector(sayUnsent),
             name: UIApplication.didBecomeActiveNotification,
+            object: nil,
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applyTransparencyPreferences),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             object: nil,
         )
         updateModelSelection()
@@ -321,23 +432,6 @@ final class ChatController: UIViewController {
         }
         addWelcome()
 
-        var latestConfiguration: UIButton.Configuration
-        if #available(iOS 26, *) {
-            latestConfiguration = .glass()
-        } else {
-            latestConfiguration = .plain()
-            latestConfiguration.background.customView = UIVisualEffectView(
-                effect: UIBlurEffect(style: .systemMaterial),
-            )
-        }
-        latestConfiguration.image = UIImage(systemName: "chevron.down")
-        latestConfiguration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
-            pointSize: 17,
-            weight: .semibold,
-        )
-        latestConfiguration.baseForegroundColor = .label
-        latestConfiguration.cornerStyle = .capsule
-        latestMessageButton.configuration = latestConfiguration
         latestMessageButton.accessibilityLabel = String(localized: "Scroll to latest message")
         latestMessageButton.isHidden = true
         latestMessageButton.alpha = 0
@@ -388,6 +482,47 @@ final class ChatController: UIViewController {
         view.addSubview(rulerVeil)
         view.bringSubviewToFront(messageRuler)
         view.accessibilityCustomRotors = [yourMessagesRotor()]
+        applyTransparencyPreferences()
+    }
+
+    @objc private func refreshPluginBanners() {
+        let banner = PluginUISlotManager.shared.snapshot.banners.first
+        pluginBannerView.configure(with: banner)
+    }
+
+    private static func latestButtonConfiguration(reduceTransparency: Bool) -> UIButton.Configuration {
+        var latestConfiguration: UIButton.Configuration
+        if reduceTransparency {
+            latestConfiguration = .filled()
+            latestConfiguration.baseBackgroundColor = .secondarySystemGroupedBackground
+        } else if #available(iOS 26, *) {
+            latestConfiguration = .glass()
+        } else {
+            latestConfiguration = .plain()
+            latestConfiguration.background.customView = UIVisualEffectView(
+                effect: UIBlurEffect(style: .systemMaterial),
+            )
+        }
+        latestConfiguration.image = UIImage(systemName: "chevron.down")
+        latestConfiguration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+            pointSize: 17,
+            weight: .semibold,
+        )
+        latestConfiguration.baseForegroundColor = .label
+        latestConfiguration.cornerStyle = .capsule
+        return latestConfiguration
+    }
+
+    @objc private dynamic func applyTransparencyPreferences() {
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        latestMessageButton.configuration = Self.latestButtonConfiguration(reduceTransparency: reduceTransparency)
+        if reduceTransparency {
+            rulerVeil.effect = nil
+            rulerVeil.backgroundColor = UIColor.pageBackground.withAlphaComponent(0.92)
+        } else {
+            rulerVeil.backgroundColor = .clear
+            rulerVeil.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+        }
     }
 
     private func replaceMessageList() {
@@ -398,7 +533,7 @@ final class ChatController: UIViewController {
         messageList.delegate = nil
         messageList.layer.mask = nil
         messageList.removeFromSuperview()
-        messageList = ListView<ChatMessage>()
+        messageList = ChatMessageList(frame: .zero)
         messageList.frame = messageListFrame
         messageList.contentInset = contentInset
         messageList.verticalScrollIndicatorInsets = indicatorInset
@@ -437,7 +572,7 @@ final class ChatController: UIViewController {
                     row.onToggle = { [weak self] in
                         guard let self else { return }
                         self.resizeProcess(anchoredAt: message.id) {
-                            self.messageList.reconfigureRow(with: message.id)
+                            // The tapped view has already updated its body.
                             self.messageList.invalidateLayout(forRowWith: message.id)
                         }
                         self.refreshExpandedProcess()
@@ -475,14 +610,34 @@ final class ChatController: UIViewController {
                 .when { $0.failure != nil }
                 .height { message, context in ChatFailureRow.height(for: message, width: context.width) }
                 .configure { row, message, _ in row.show(message) }
+            ListRow(ChatPluginCardRow.self)
+                .estimatedHeight(220)
+                .when { $0.pluginCard != nil }
+                .height { message, context in ChatPluginCardRow.height(for: message, width: context.width) }
+                .configure { [weak self] row, message, _ in
+                    row.show(message)
+                    row.onOpenPanel = { [weak self] pluginID in
+                        guard let self,
+                              let record = PluginStore.shared.pluginRecord(id: pluginID)
+                        else { return }
+                        let panel = PluginWebPanelController(record: record) { prompt in
+                            NotificationCenter.default.post(name: .lurosOpenCreatorPrompt, object: prompt)
+                        }
+                        self.presentPageAsFormSheet(panel)
+                    }
+                }
             ListRow(ChatMessageRow.self)
                 .estimatedHeight(120)
                 .height { [weak self] message, context in
-                    ChatMessageRow.height(
+                    let list = self?.messageList
+                    let isReading = list?.isTracking == true || list?.isDragging == true
+                        || list?.isDecelerating == true || self?.isReadingPanel == true
+                    return ChatMessageRow.height(
                         for: message,
                         width: context.width,
                         maximumAttachmentHeight: self?.attachmentHeightLimit ?? 0,
                         displayScale: self?.displayScale ?? 0,
+                        mountedRow: isReading ? list?.rowView(for: message.id) as? ChatMessageRow : nil,
                     )
                 }
                 .configure { [weak self] row, message, _ in
@@ -497,9 +652,14 @@ final class ChatController: UIViewController {
                     }
                     // A streaming reply laid out at a new height: only this
                     // row's measurement is stale, never the whole list's.
-                    row.onDocumentHeightChange = { [weak self] in
-                        guard let self, chat?.id == chatID else { return }
-                        messageList.invalidateLayout(forRowWith: message.id)
+                    let list = self?.messageList
+                    row.onDocumentHeightChange = { [weak self, weak list] in
+                        // A correction can come from layout or from a row going
+                        // offscreen. Keep it with this list and message ID.
+                        DispatchQueue.main.async { [weak self, weak list] in
+                            guard let self, let list, chat?.id == chatID, messageList === list else { return }
+                            list.invalidateLayout(forRowWith: message.id)
+                        }
                     }
                     row.onPreview = { [weak self] item in self?.onComposerPreviewAttachment(item) }
                     row.onCopy = { [weak self, weak row] in
@@ -902,13 +1062,29 @@ final class ChatController: UIViewController {
             composer.setBusy(summary.isWorking)
             composer.queuePanel.show(transcript.pendingMessages, paused: transcript.pendingPaused,
                                      held: transcript.pendingHeld, canSteer: summary.isWorking)
-            // The agent writes the list through a tool; reading it here is what
-            // makes a change the app never saw an event for show up.
+            // The agent writes the list through a tool; check the file's stat
+            // stamp before decoding so streaming tokens do not read and decode
+            // `Todos.json` synchronously on the main thread every batch.
             if let sessionID = runtime.records[chat.id]?.sessionID {
-                let list = TodoStore(root: DataFolder.app.root).list(for: sessionID)
+                let todoURL = DataFolder.app.root.appendingPathComponent("Todos.json")
+                let stamp = TodoFileStamp(todoURL)
+                let list: TodoList
+                if let stamp, let cached = todoCache,
+                   cached.sessionID == sessionID, cached.stamp == stamp
+                {
+                    list = cached.list
+                } else {
+                    todoCache = nil
+                    let loaded = try? TodoStore(root: DataFolder.app.root).readList(for: sessionID)
+                    list = loaded ?? TodoList()
+                    if let loaded, let stamp, TodoFileStamp(todoURL) == stamp {
+                        todoCache = TodoCache(sessionID: sessionID, stamp: stamp, list: loaded)
+                    }
+                }
                 let shown = TodoListHiding.isHidden(list, for: sessionID) ? TodoList() : list
                 composer.todoPanel.show(shown, for: sessionID)
             } else {
+                todoCache = nil
                 composer.todoPanel.show(TodoList(), for: nil)
             }
             // The conversation's project decides what an `@` can offer; a
@@ -1052,18 +1228,26 @@ final class ChatController: UIViewController {
     /// (`followTurn`) while the reader is at the latest message.
     private func updateMessages(_ items: [ChatMessage]) {
         guard Self.differs(messages, items) else { return }
+        let readsPanel = isReadingPanel
+        if readsPanel {
+            if followedTurn != nil || holdsLatestMessage {
+                messageList.cancelCurrentScrolling()
+            }
+            followedTurn = nil
+            holdsLatestMessage = false
+        }
         // A compaction's row comes between turns, with none to follow: a
         // reader at the latest message is shown it.
-        let revealsCompaction = followedTurn == nil && distanceFromLatestMessage <= 2
+        let revealsCompaction = !readsPanel && followedTurn == nil && distanceFromLatestMessage <= 2
             && items.last?.role == .compaction && items.last?.id != messages.last?.id
         // Read before the rows are applied: the new content moves the offset,
         // and what matters is where the reader was before it arrived.
-        let heldLatest = distanceFromLatestMessage <= 2
+        let heldLatest = !readsPanel && distanceFromLatestMessage <= 2
         messages = items
         let message = TurnFollowing.turnMessage(in: items)
         if message != turnMessage {
             turnMessage = message
-            followedTurn = message
+            followedTurn = readsPanel ? nil : message
         }
         showTranscript(items)
         updateWelcome()
@@ -1093,8 +1277,8 @@ final class ChatController: UIViewController {
     /// the latest message; scrolled back into the conversation, they are
     /// reading, and the list stays where they put it.
     private func followTurn(heldLatest: Bool) {
-        guard followedTurn != nil, heldLatest else { return }
-        guard !messageList.isTracking, !messageList.isDecelerating else { return }
+        guard followedTurn != nil, heldLatest, !isReadingPanel else { return }
+        guard !messageList.isTracking, !messageList.isDragging, !messageList.isDecelerating else { return }
         messageList.scrollToBottom(
             animated: !isSwitchingChat && !needsInitialScroll && !UIAccessibility.isReduceMotionEnabled,
         )
@@ -1181,8 +1365,10 @@ final class ChatController: UIViewController {
                 max(offset.y + newTop - top, messageList.minimumContentOffset.y),
                 messageList.maximumContentOffset.y,
             )
-            messageList.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
-            messageList.layoutIfNeeded()
+            if abs(messageList.contentOffset.y - y) > 0.5 {
+                messageList.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
+                messageList.layoutIfNeeded()
+            }
         }
         updateLatestMessageButton()
     }
@@ -1200,7 +1386,8 @@ final class ChatController: UIViewController {
         // laid the whole viewport out again between them. A settled transcript
         // still animates.
         let moves = animated && !isSwitchingChat && !UIAccessibility.isReduceMotionEnabled
-            && chat?.isWorking != true
+            && chat?.isWorking != true && !isReadingPanel
+            && !messageList.isTracking && !messageList.isDragging && !messageList.isDecelerating
         ChatPerformance.measure("apply") {
             applyRows(visible, animated: moves)
         }
@@ -1216,10 +1403,8 @@ final class ChatController: UIViewController {
     /// path, through `ChatRowDelta`.
     private func applyRows(_ visible: [ChatMessage], animated: Bool) {
         let started = CACurrentMediaTime()
-        if let changed = ChatRowDelta.changed(shownRows, visible, limit: Self.updatedRowsLimit) {
-            for index in changed {
-                messageList.update(visible[index])
-            }
+        if let changed = ChatRowDelta.changed(shownRows, visible) {
+            messageList.updateRows(visible, at: changed)
             shownRows = visible
             logSlowRefresh(started, rows: visible.count, mode: "updated \(changed.count)")
             return
@@ -1228,10 +1413,6 @@ final class ChatController: UIViewController {
         shownRows = visible
         logSlowRefresh(started, rows: visible.count, mode: "diffed")
     }
-
-    /// More rows than this changing at once is a projection the list should
-    /// diff and animate as a whole rather than be handed row by row.
-    private static let updatedRowsLimit = 4
 
     /// A refresh that held the main thread: worth a line in the log the first
     /// time a device reports that a conversation stutters.
@@ -1262,7 +1443,11 @@ final class ChatController: UIViewController {
 
     @objc private func updateModelSelection() {
         let selection = chat.flatMap { ComposerModelSelection.selection(for: $0.id) }
-        composer.modelBar.setModel(selection?.provider, model: selection?.model)
+        composer.modelBar.setModel(
+            selection?.provider,
+            accountName: selection.flatMap { AccountNames.customName(for: $0.provider, storeID: $0.storeID) },
+            model: selection?.model,
+        )
         composer.modelBar.setEfforts(selection?.supportedEfforts ?? [], selected: selection?.effort)
         composer.modelBar.setTiers(selection?.supportedTiers ?? [], selected: selection?.tier)
     }
@@ -1275,7 +1460,7 @@ final class ChatController: UIViewController {
         guard let sheet = modelSheet, !sheet.isBeingDismissed else { return }
         let page = QuotaSheetController(
             provider: account.provider,
-            accountLabel: account.account,
+            accountLabel: AccountNames.customName(for: account.provider, storeID: account.storeID) ?? account.account,
             poolID: account.poolID,
         )
         let navigation = UINavigationController(rootViewController: page)
@@ -1285,6 +1470,14 @@ final class ChatController: UIViewController {
             presentation.prefersGrabberVisible = true
         }
         sheet.present(navigation, animated: true)
+    }
+
+    @objc private func accountNamesChanged() {
+        updateModelSelection()
+        if let id = chat?.id, let sheet = modelSheet,
+           presentedViewController === sheet, !sheet.isBeingDismissed {
+            refreshModelSheet(sheet, for: id)
+        }
     }
 
     /// A model disabled in Settings stops being the one the next message uses.
@@ -1308,7 +1501,7 @@ final class ChatController: UIViewController {
         let bottom = max(covered - view.safeAreaInsets.bottom, 0)
         if messageList.contentInset.bottom != bottom + 16 {
             // a reader at the latest message, or following a turn, stays there
-            let keepsLatest = followedTurn != nil || distanceFromLatestMessage <= 2
+            let keepsLatest = !isReadingPanel && (followedTurn != nil || distanceFromLatestMessage <= 2)
             messageList.contentInset.bottom = bottom + 16
             if keepsLatest, !messageList.isTracking, !messageList.isDecelerating {
                 if UIView.inheritedAnimationDuration > 0 {
@@ -1351,14 +1544,26 @@ final class ChatController: UIViewController {
             return modelGroups(EnabledModels.accounts(from: cached.filter { $0.models != nil }), for: id)
         }
         let selection = ComposerModelSelection.selection(for: id)
-        return EnabledModels.providers.compactMap { provider in
-            guard let ids = models[provider.rawValue], !ids.isEmpty else { return nil }
+        return EnabledModels.configuredAccounts.compactMap { entry in
+            guard let ids = models[entry.key], !ids.isEmpty else { return nil }
+            let title: String
+            if let custom = AccountNames.customName(for: entry.provider, storeID: entry.storeID) {
+                title = "\(custom) · \(entry.provider.displayName)"
+            } else if let number = entry.storeID.flatMap(AgentAccountID.number(of:)) {
+                title = "\(entry.provider.displayName) #\(number)"
+            } else {
+                title = entry.provider.displayName
+            }
             return ComposerChoiceSheet.Group(
-                title: provider.displayName,
+                title: title,
                 choices: ids.map { model in
-                    ComposerChoiceSheet.Choice(
+                    let sameAccount = selection.map {
+                        AccountNames.storageKey(provider: entry.provider, storeID: entry.storeID)
+                            == AccountNames.storageKey(provider: $0.provider, storeID: $0.storeID)
+                    } ?? false
+                    return ComposerChoiceSheet.Choice(
                         title: model,
-                        isSelected: provider == selection?.provider && model == selection?.model,
+                        isSelected: sameAccount && model == selection?.model,
                         handler: {},
                     )
                 },
@@ -1444,7 +1649,7 @@ final class ChatController: UIViewController {
         let selected = ComposerModelSelection.selection(for: id)
         return accounts.map { account in
             ComposerChoiceSheet.Group(
-                title: account.account ?? account.provider.displayName,
+                title: AccountNames.groupTitle(for: account, among: accounts),
                 quota: { [weak self] in
                     self?.presentQuotaSheet(for: account)
                 },
@@ -1454,8 +1659,15 @@ final class ChatController: UIViewController {
                         // id under it: the id is what the conversation sends.
                         title: account.displayName(for: model),
                         subtitle: account.catalogTitle(for: model) == nil ? nil : model,
-                        isSelected: account.provider == selected?.provider && model == selected?.model,
-                        modelTest: AgentModelTestRequest(provider: account.provider, model: model),
+                        isSelected: selected.map {
+                            AccountNames.matching(account, provider: $0.provider, storeID: $0.storeID)
+                                && model == $0.model
+                        } ?? false,
+                        modelTest: AgentModelTestRequest(
+                            provider: account.provider,
+                            accountID: account.storeID,
+                            model: model,
+                        ),
                     ) { [weak self] in
                         guard let self, self.chat?.id == id else { return }
                         ChatActions.switchModel(
@@ -1527,6 +1739,7 @@ extension ChatController {
     private static func selection(of model: String, in account: AgentAccount) -> ComposerModelSelection {
         ComposerModelSelection(
             provider: account.provider,
+            storeID: account.storeID,
             model: model,
             // Every level the model's entry offers, in the enum's own order:
             // the pill, the sheet and the lightning's colours all know all of
@@ -1544,7 +1757,7 @@ extension ChatController {
     /// reader set for it, and the catalogs' where they set none — the pair the
     /// model's own settings page shows.
     private static func window(of model: String, in account: AgentAccount) -> Int? {
-        ModelParameters.values(for: account.provider, model: model).contextWindow
+        ModelParameters.values(for: account.provider, storeID: account.storeID, model: model).contextWindow
             ?? account.capabilities?[model]?.contextWindow
     }
 
@@ -1563,17 +1776,22 @@ extension ChatController {
             let accounts = EnabledModels.accounts(from: listed.filter { $0.models != nil })
             if let current = ComposerModelSelection.selection(for: id) {
                 if let account = accounts.first(where: { account in
-                    account.provider == current.provider && (account.models ?? []).contains(current.model)
+                    AccountNames.matching(account, provider: current.provider, storeID: current.storeID)
+                        && (account.models ?? []).contains(current.model)
                 }) {
                     let refreshed = Self.selection(of: current.model, in: account)
                     if refreshed.supportedEfforts != current.supportedEfforts
                         || refreshed.supportedTiers != current.supportedTiers
+                        || refreshed.storeID != current.storeID
                     {
                         ComposerModelSelection.choose(refreshed, for: id)
                     }
                     return
                 }
-                if listed.contains(where: { $0.provider == current.provider && $0.signedIn && $0.models == nil }) {
+                if listed.contains(where: {
+                    AccountNames.matching($0, provider: current.provider, storeID: current.storeID)
+                        && $0.signedIn && $0.models == nil
+                }) {
                     return
                 }
             }
@@ -1706,6 +1924,45 @@ extension ChatController: ComposerCommandContext {
 
 extension ChatController: ComposerView.Delegate {
     func onComposerSubmit(draft: ComposerDraft, completion: @escaping @MainActor () -> Void) {
+        // A leading `/name` is a command wherever it was typed, not only where
+        // the menu offered it: the app's own run here too, so a `/compact`
+        // typed out does what its row does.
+        if let command = ComposerCommandTable.shared.leading(in: draft.text) {
+            switch command.kind {
+            case .action:
+                guard let action = ComposerCommandTable.shared.action(named: command.name) else { break }
+                action.run(arguments: command.arguments, in: self)
+                completion()
+                return
+            case .skill:
+                // The message itself: it goes out as written, and the agent
+                // reads the skill by the name it was given.
+                break
+            case .plugin:
+                guard let item = command.plugin else { break }
+                var payload: [String: JSONValue] = [
+                    "command": .string(item.name),
+                    "args": .string(command.arguments),
+                ]
+                if let chat {
+                    payload["chatID"] = .string(chat.id.uuidString)
+                    if let project = chat.projectName {
+                        payload["project"] = .string(project)
+                    }
+                }
+                Task { @MainActor [weak self] in
+                    await PluginUISlotManager.shared.performSlotAction(
+                        pluginID: item.pluginID,
+                        surface: "command",
+                        targetID: item.name,
+                        payload: .object(payload),
+                        from: self
+                    )
+                    completion()
+                }
+                return
+            }
+        }
         guard let chat else {
             completion()
             return
@@ -1792,7 +2049,7 @@ extension ChatController: ComposerView.Delegate {
         // after a request the worker would refuse.
         let selection = Preferences.DefaultModels.selection(for: .promptRewrite)
             ?? chat.flatMap { ComposerModelSelection.selection(for: $0.id) }.map {
-                Preferences.DefaultModelSelection(provider: $0.provider, model: $0.model)
+                Preferences.DefaultModelSelection(provider: $0.provider, accountID: $0.storeID, model: $0.model)
             }
         guard let selection = selection else {
             presentNotice(
@@ -1808,6 +2065,7 @@ extension ChatController: ComposerView.Delegate {
                 let answer = try await LurosService.app.agentRewritePrompt(
                     text: draft,
                     provider: selection.provider,
+                    accountID: selection.accountID,
                     model: selection.model,
                 )
                 try Task.checkCancellation()
@@ -2050,7 +2308,8 @@ extension ChatController: UIScrollViewDelegate {
     }
 
     private func holdLatestMessage() {
-        guard holdsLatestMessage, !messageList.isTracking, !messageList.isDecelerating,
+        guard holdsLatestMessage, !isReadingPanel,
+              !messageList.isTracking, !messageList.isDecelerating,
               distanceFromLatestMessage > 0.5 else { return }
         if UIView.inheritedAnimationDuration > 0 {
             // inside the sidebar's animation, which ListView leaves to the
@@ -2059,6 +2318,11 @@ extension ChatController: UIScrollViewDelegate {
         } else {
             messageList.scrollToBottom(animated: false)
         }
+    }
+
+    @objc dynamic private var isReadingPanel: Bool {
+        guard let panel = BlockScrollView.activeReader, panel.isReading else { return false }
+        return panel.isDescendant(of: messageList)
     }
 
     private var distanceFromLatestMessage: CGFloat {
@@ -2261,6 +2525,7 @@ extension ChatController {
                 destructive: true,
             ) { [weak self] in self?.confirmDelete(message, messageID: messageID, reply: reply) })
         }
+        actions.append(contentsOf: PluginUISlotManager.shared.messageSheetActions(for: message, from: self))
         guard !actions.isEmpty else { return }
         let sheet = MessageActionSheet(title: String(localized: "More"), preview: preview(of: message), actions: actions)
         MessageActionSheet.present(sheet, from: self)

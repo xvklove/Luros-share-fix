@@ -67,6 +67,8 @@ public enum AgentSessionEvent: Sendable, Hashable, Codable {
     /// away (`luros_notification_send`): plain text within `AgentNoticeRules`' lengths,
     /// which the session host posts as a banner by its own rules.
     case notice(title: String?, body: String)
+    /// A custom rich HTML card emitted by a Luros JS plugin tool or PostToolUse hook.
+    case pluginCard(PluginChatCard)
     /// The agent changed the conversation's own run mode (`luros_run_mode`),
     /// as the composer's pill would: the mode it is now and why. The app
     /// writes it where the pill reads it, so the next prompt goes out with it.

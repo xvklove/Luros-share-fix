@@ -11,6 +11,7 @@ final class ChatMarkdownView: MarkdownStreamView {
 
     /// Whether the label reads the document shown now (`updateSpokenText`).
     @objc dynamic private var spokenTextIsCurrent = false
+    @objc dynamic var onDocumentApplied: (() -> Void)?
 
     /// How long every streamed character takes to fade in, so even a chunk of
     /// one character takes this long to appear in full.
@@ -30,20 +31,17 @@ final class ChatMarkdownView: MarkdownStreamView {
         maxBatches: 32,
     )
 
-    convenience init() {
-        self.init(viewProvider: ReusableViewProvider())
-    }
-
-    override init(viewProvider: ReusableViewProvider) {
-        super.init(viewProvider: viewProvider)
+    // Share the theme (including its dynamic colors) between sizing and display.
+    private static let transcriptTheme: MarkdownTheme = {
+        var theme = MarkdownTheme.default
         // A custom highlight color opts Litext out of UIKit's selection handles.
         // Let the system draw selection just as it does in other read-only text.
         theme.colors.selectionBackground = nil
-        theme.spacings.paragraph = Self.blockSpacing
+        theme.spacings.paragraph = ChatMarkdownView.blockSpacing
         theme.spacings.list = 0
         // Inline code is quieter than the text around it: half its colours'
         // opacity. Code blocks have their own background and are left alone.
-        theme.colors.codeBackground = Self.halved(theme.colors.codeBackground)
+        theme.colors.codeBackground = ChatMarkdownView.halved(theme.colors.codeBackground)
         // A table's head is the renderer's opaque `systemGray6`, a white band
         // in the light and a black one in the dark laid over a page that has a
         // sheet behind it. The tiles take the same faint shade a code block
@@ -58,6 +56,16 @@ final class ChatMarkdownView: MarkdownStreamView {
             dark: UIColor.white.withAlphaComponent(0.04),
         )
         theme.table.borderColor = .separator
+        return theme
+    }()
+
+    convenience init() {
+        self.init(viewProvider: ReusableViewProvider())
+    }
+
+    override init(viewProvider: ReusableViewProvider) {
+        super.init(viewProvider: viewProvider)
+        theme = Self.transcriptTheme
         // Code blocks and table cells copy this configuration, so text
         // streamed into them is revealed the same way.
         animator = LTXFadeInAnimator(configuration: Self.reveal)
@@ -85,8 +93,11 @@ final class ChatMarkdownView: MarkdownStreamView {
             text.deleteCharacters(in: NSRange(location: text.length - 1, length: 1))
         }
         // `colors.code` also colours a code block's plain text, so only the
-        // inline runs, set in the inline code font, take the halved colour.
-        let inlineCodeColor = Self.halved(theme.colors.code)
+        // inline runs, set in the inline code font, take a quieter semantic ink
+        // without halving opacity below WCAG AA contrast.
+        let inlineCodeColor = UIColor { traits in
+            traits.accessibilityContrast == .high ? .label : .secondaryLabel
+        }
         text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { font, range, _ in
             guard let font = font as? UIFont, font == theme.fonts.codeInline else { return }
             text.addAttribute(.foregroundColor, value: inlineCodeColor, range: range)
@@ -137,6 +148,7 @@ final class ChatMarkdownView: MarkdownStreamView {
         super.applyDocument(text, newContextViews: newContextViews, animated: animated)
         spokenTextIsCurrent = false
         updateSpokenText()
+        onDocumentApplied?()
     }
 
     override func didMoveToWindow() {

@@ -3,7 +3,7 @@ import LurosProtocol
 import CoreImage.CIFilterBuiltins
 import UIKit
 
-/// Settings ▸ Plugins ▸ WeChat: the ClawBot channel's sign-in, the code to
+/// Settings ▸ Other ▸ WeChat: the ClawBot channel's sign-in, the code to
 /// scan, where its conversations run, and the switch that turns it off.
 ///
 /// The page reads the channel from the session host every second while it is
@@ -240,6 +240,16 @@ final class ChannelController: TableController {
             var configuration = UIListContentConfiguration.valueCell()
             configuration.text = title(of: content.row)
             configuration.secondaryText = content.detail
+            switch content.row {
+            case .status: configuration.leadingGlyph(.live)
+            case .code: configuration.leadingGlyph(.code)
+            case .project: configuration.leadingGlyph(.folder)
+            case .approvalMode: configuration.leadingGlyph(.permissionMode)
+            // A sign-in and a sign-out are buttons laid across the row, not
+            // settings with a value beside them: a glyph would push the word
+            // off the centre it is read at.
+            case .scan, .signIn, .signOut: break
+            }
             if content.row == .signOut {
                 configuration.textProperties.color = .systemRed
             }

@@ -66,13 +66,20 @@ saves in Settings (`devicePasscodeSave`) in this worker's keychain group
 (`KeychainDevicePasscodeStore`), and uses it for `uiAction` `press`
 `unlock`. It reaches the keybag only through icli's command line
 (`IcliPasscodeCommand`: `<install root>/usr/bin/icli device passcode
-unlock --passcode-stdin --max-failures 1`, the passcode on standard input,
-the executable root's and writable by root alone), which carries
-`com.apple.keystore.device`; this worker does not. A passcode is kept only
-once the test unlocked the locked device with it; an attempt runs only
-while icli's status reads zero failed attempts, no back-off and no block;
-each use is marked `attempting` first and the passcode dropped unless the
-use is seen to unlock or to try nothing. `DeviceUnlockTests` and
+unlock --passcode-stdin --max-failures <count + 1>`, the passcode on
+standard input, the executable root's and writable by root alone), which
+carries `com.apple.keystore.device`; this worker does not. A passcode is
+kept only once the test unlocked the locked device with it; an attempt
+runs only while icli's status reads fewer than
+`DevicePasscode.failureCeiling` (four) failed attempts, no back-off and no
+block, and icli itself is given the device's count plus one, so no status
+read allows more than one more failure. The ceiling, not zero, is where
+Luros stops (owner, 2026-11-30): iOS does not clear the count on every
+device when its owner unlocks it, and a single mistype left the feature
+unusable; iOS delays passcode entry from the fifth failure and erases
+after the tenth, so four keeps a margin below both. Each use is marked
+`attempting` first and the passcode dropped unless the use is seen to
+unlock or to try nothing. `DeviceUnlockTests` and
 `IcliPasscodeCommandTests` (a script standing in for icli) hold all of it.
 
 `IcliSurface` is the seam: `IcliKitSurface` calls IcliKit (iOS only); the

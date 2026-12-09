@@ -39,8 +39,12 @@ public enum ProviderConfiguration: Sendable, Hashable, Codable {
 
     /// Converts the protocol's provider choice for an auxiliary operation.
     /// Auxiliary defaults always carry a concrete model identifier.
-    public static func auxiliary(provider: AgentProvider, model: String) -> Self {
-        switch provider {
+    public static func auxiliary(provider: AgentProvider, model: String, accountID: String? = nil) -> Self {
+        let resolvedAccount = AccountIDs.resolved(accountID, for: provider)
+        if resolvedAccount != provider.storeID {
+            return .stored(storeID: resolvedAccount, model: model)
+        }
+        return switch provider {
         case .githubCopilot: .githubCopilot(model: model)
         case .anthropic: .anthropic(model: model, oauth: false)
         case .anthropicOAuth: .anthropic(model: model, oauth: true)
@@ -156,6 +160,7 @@ public enum ProviderResolver {
         wait: Duration = exchangeWait,
         modelParameters: AgentModelParameters? = nil,
         quotaStore: QuotaCacheStore? = nil,
+        dataRoot: LurosDataRoot? = nil,
         diagnostic: @Sendable (String) -> Void = { _ in },
     ) async throws -> ResolvedProvider {
         let reading = Date()
@@ -191,6 +196,8 @@ public enum ProviderResolver {
                     modelOverride: modelID,
                     parameters: modelParameters,
                     quotaStore: quotaStore,
+                    dataRoot: dataRoot,
+                    refreshAntigravityCatalog: !(credentials is DeliveredCredentialSource),
                 )
             }
         } catch is Deadline.Exceeded {

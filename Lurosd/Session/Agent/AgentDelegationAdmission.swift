@@ -1,6 +1,14 @@
 import LurosProtocol
 import Foundation
 
+/// **Retired.** The session host no longer consults this: a conversation an
+/// agent opens is an ordinary conversation, in the opener's own project,
+/// with every tool and every permission it would have on its own. The brief
+/// it was opened with is the opener's account, never a gate. What is below
+/// is the rule that was removed, kept as the record of it and exercised by
+/// `Tests/TeamCollaboration/DelegationHandlerChecks` so it cannot return by
+/// accident.
+///
 /// Checked before approval handling. The socket's worker identity, not a
 /// session ID in a model argument, identifies the constrained caller.
 enum AgentDelegationAdmission {

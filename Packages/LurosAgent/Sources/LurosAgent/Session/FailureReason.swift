@@ -46,7 +46,8 @@ public enum FailureReason {
             return saysOffline || !hasRoute ? .offline : .network
         case .timeout:
             return hasRoute ? .timeout : .offline
-        case .authentication: return .authentication
+        case .authentication:
+            return failure.outcome == .accessDenied ? .accessDenied : .authentication
         case .quota: return .quota
         case .rateLimit: return .rateLimit
         case .server: return .server

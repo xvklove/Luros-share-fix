@@ -143,8 +143,8 @@ struct SkillAndPromptTests {
         // The device's hard-won rules each have a skill.
         for name in ["luros-tweak-development", "luros-bootstrap-paths", "luros-tweak-runtime", "luros-preference-bundle",
                      "luros-project-description", "luros-external-build", "luros-packaging-and-install",
-                     "luros-package-dependencies", "luros-crash-triage", "luros-icli", "luros-device-executables",
-                     "luros-package-depiction", "luros-github-actions"]
+                     "luros-package-dependencies", "luros-crash-triage", "luros-icli", "luros-frida-debugging",
+                     "luros-device-executables", "luros-package-depiction", "luros-github-actions"]
         {
             #expect(names.contains(name), "no built-in skill \(name)")
             #expect(prompt.contains("<skill name=\"\(name)\">"), "the prompt does not list \(name)")

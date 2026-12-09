@@ -234,6 +234,7 @@ final class GitCommitDialogController: UIViewController {
                 let response = try await LurosService.app.agentRewritePrompt(
                     text: String(diff.prefix(12000)),
                     provider: selection.provider,
+                    accountID: selection.storeID,
                     model: selection.model,
                     instructions: Self.commitInstructions,
                 )

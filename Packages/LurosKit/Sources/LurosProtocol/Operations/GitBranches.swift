@@ -204,6 +204,23 @@ public struct GitMergeRequest: OperationRequest {
     }
 }
 
+/// Settles a merge that stopped on conflicts by keeping the checked-out
+/// branch's side of every conflicting path and committing the merge, as
+/// `git checkout --ours` then `git commit` do. A merge not in progress, or a
+/// path still unresolved, is `conflict`.
+public struct GitMergeKeepOursRequest: OperationRequest {
+    public typealias Response = GitMergeResponse
+    public static let operation = AppOperation.gitMergeKeepOurs
+    public var projectID: String
+    /// The merge commit's message; nil is the sentence Luros writes.
+    public var message: String?
+
+    public init(projectID: String, message: String? = nil) {
+        self.projectID = projectID
+        self.message = message
+    }
+}
+
 public struct GitMergeResponse: Codable, Sendable, Equatable {
     public enum Outcome: String, Codable, Sendable {
         /// Already up to date; nothing moved.
@@ -344,6 +361,10 @@ public extension LurosService {
 
     func gitMergeAbort(projectID: String) async throws {
         _ = try await send(GitMergeAbortRequest(projectID: projectID))
+    }
+
+    func gitMergeKeepOurs(_ request: GitMergeKeepOursRequest) async throws -> GitMergeResponse {
+        try await send(request)
     }
 
     func gitTagCreate(_ request: GitTagCreateRequest) async throws -> GitTagCreateResponse {

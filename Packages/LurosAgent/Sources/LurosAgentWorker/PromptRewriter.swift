@@ -79,8 +79,13 @@ enum PromptRewriter {
         let configuration = try AgentWorker.provider(
             provider: provider,
             model: request.model,
+            accountID: request.accountID,
         )
-        let resolved = try await ProviderResolver.resolve(configuration, credentials: source)
+        let resolved = try await ProviderResolver.resolve(
+            configuration,
+            credentials: source,
+            dataRoot: LurosDataRoot(home: home),
+        )
 
         let cancellation = CancellationHandle()
         let deadline = Task {

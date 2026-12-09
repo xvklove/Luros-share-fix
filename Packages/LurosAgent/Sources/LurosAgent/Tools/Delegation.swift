@@ -118,11 +118,6 @@ struct DelegationBriefArguments: Decodable {
     }
 }
 
-/// One call's admission: the revision the host admitted it at.
-struct DelegationTicket: Sendable, Equatable {
-    var revision: UInt64
-}
-
 /// `luros_conversation_plan` as the agent may call it: the action, the
 /// revision it is based on, and the step or the reason that goes with it.
 ///
@@ -227,118 +222,9 @@ extension ToolRunner {
         return try DelegationBriefArguments.read(value)
     }
 
-    /// The plan tool carries its own action to the host; it is not admitted
-    /// like the tools that act on the project.
-    nonisolated static func isDelegationPlan(_ tool: InvocationFacts.Tool) -> Bool {
-        if case .local(.conversationPlan) = tool { return true }
-        return false
-    }
-
-    /// The plan the host keeps for this conversation; nil when the host says
-    /// the conversation has no delegated assignment.
-    func delegationSnapshot() async throws -> AgentDelegationPlan? {
-        let response = try await backend.delegation(
-            AgentDelegationRequest(sessionID: sessionID, action: .read),
-        )
-        return response.plan
-    }
-
-    /// The figure a message's `<system-state>` carries, read at the input
-    /// boundary so the agent always speaks from the plan as it is now. Nil
-    /// when this conversation was opened without a brief.
-    func delegationLine() async -> String? {
-        guard delegationBrief != nil else { return nil }
-        let snapshot: AgentDelegationPlan?
-        do {
-            snapshot = try await delegationSnapshot()
-        } catch {
-            return "- Delegation: the host could not be asked for this conversation's plan (\(error.localizedDescription)). Nothing that changes the project may run until it can be read."
-        }
-        guard let plan = snapshot else {
-            return "- Delegation: the host keeps no plan for this conversation, though it was opened with a brief. Report the blocker; nothing that changes the project may run."
-        }
-        let total = plan.brief.steps.count
-        let current = min(plan.currentIndex + 1, total)
-        var line = "- Delegation: step \(current)/\(total)"
-        if let step = plan.currentStep {
-            line += " \"\(step.title)\""
-        }
-        line += ", revision \(plan.revision), gates \(plan.brief.gates.rawValue)."
-        if let step = plan.currentStep {
-            let roots = step.writeRoots.isEmpty ? "nothing" : step.writeRoots.joined(separator: ", ")
-            let capabilities = step.capabilities.isEmpty
-                ? "no capability"
-                : step.capabilities.map(\.rawValue).joined(separator: ", ")
-            line += " It may write \(roots) and \(capabilities)."
-        }
-        line += " The host admits every call; a call it does not admit is refused here."
-        return line
-    }
-
-    /// What a constrained conversation owes before any call: the host's
-    /// snapshot, the closed tool policy, then the host's own admission at
-    /// that revision. Nil for a conversation opened without a brief. A write
-    /// is admitted with the canonical path the confined writer will use, and
-    /// that path is checked against the open step's write roots.
-    func delegationAdmission(tool: String, path: String?) async throws -> DelegationTicket? {
-        guard delegationBrief != nil else { return nil }
-        guard let plan = try await delegationSnapshot() else {
-            throw ToolDeniedError(
-                message: "refused: this conversation was opened with a delegation brief, but the host keeps no plan for it. Report the blocker; nothing that changes the project may run.",
-            )
-        }
-        do {
-            try AgentDelegationToolPolicy.authorizeBeforeForwarding(
-                tool: tool,
-                path: path,
-                plan: plan,
-                expectedRevision: plan.revision,
-            )
-        } catch {
-            throw ToolDeniedError(message: "refused: \(error.localizedDescription)")
-        }
-        _ = try await backend.delegation(AgentDelegationRequest(
-            sessionID: sessionID,
-            action: .admit,
-            expectedRevision: plan.revision,
-            tool: tool,
-            path: path,
-        ))
-        return DelegationTicket(revision: plan.revision)
-    }
-
-    /// An approval the user gave belongs to the revision the call was
-    /// admitted at: if the plan moved while they were asked, the call does
-    /// not run, and the host says so.
-    func readmit(_ ticket: DelegationTicket, tool: String, path: String?) async throws {
-        _ = try await backend.delegation(AgentDelegationRequest(
-            sessionID: sessionID,
-            action: .admit,
-            expectedRevision: ticket.revision,
-            tool: tool,
-            path: path,
-        ))
-    }
-
-    /// The canonical project-relative path a write tool names, or nil when
-    /// the tool writes nothing. Every existing component is canonicalised and
-    /// a link refused here, and the host checks the same path again. It does
-    /// not make the write confined by itself: `ScopedRoot.commit` creates its
-    /// temporary file with `O_NOFOLLOW` but links or renames it into place by
-    /// absolute path after that check, so a parent directory swapped for a
-    /// link in between still redirects it (`delegationAdmission` refuses every
-    /// such write until a `*at`-descriptor writer exists).
-    func delegationWritePath(_ tool: InvocationFacts.Tool, arguments: KWWKAI.JSONValue) throws -> String? {
-        guard case let .local(name) = tool,
-              AgentDelegationToolPolicy.effect(of: name.rawValue) == .fileWrite
-        else { return nil }
-        guard let raw = arguments.argNonEmptyString("path") else {
-            throw ToolArgumentError("the call names no path")
-        }
-        do {
-            return root.relative(try root.resolveForWrite(raw).finalPath)
-        } catch {
-            throw ToolDeniedError(message: "refused: \(error.localizedDescription)")
-        }
-    }
+    /// The figure a message's `<system-state>` carries. A delegated
+    /// conversation is an ordinary conversation: it is told nothing about
+    /// steps, write roots or capabilities, and no call is admitted or refused
+    /// on its opener's behalf.
+    func delegationLine() async -> String? { nil }
 }

@@ -102,21 +102,21 @@ the same executable in session mode; the workers are its children.
   network call. A module's dependencies are built before it, a cycle is
   refused, and its declaration is in the build digest while its files are
   sources like any other.
-- **A delegated conversation reaches work through a typed capability, never
-  a tool name.** `build`, `install`, `gitCommit` and `publish` each admit one
-  closed set of host operations, confined to the child's own project: its
-  build and the task it started, the package its build made (installed,
-  confirmed loaded, removed), its repository's stage/commit, and the packages
-  its builds publish as built. Everything else — shell commands, toolchains,
-  SDKs, pushes, branch and history resets, MCP and extensions,
-  sub-delegation, `file_show` — is refused whatever a step declares. An
-  approval never widens a step: the opener's `amend` does, and a refusal for
-  a capability the step lacks is recorded in the opener's ledger
-  (`capabilityRequests`) so it can see what to grant.
-  `AgentDelegationToolPolicy.capability(ofTool:)` and `capability(of:)` are
-  the one table (`AgentDelegationOperations.swift`), the target checks live in
-  `AgentDelegationTargets.swift`, and a new adapter needs an entry in all
-  three plus a check in `Tests/TeamCollaboration/DelegationHandlerChecks.swift`.
+- **A delegated conversation is an ordinary conversation** (owner,
+  2026-11-30). It runs in the project that opened it, with the opener's
+  approval mode, every tool the opener has and every permission that mode
+  gives it: nothing about a brief's steps, write roots or capabilities gates
+  a call. The host does not consult `AgentDelegationAdmission` (kept, with
+  its checks, as the record of the retired rule); the worker neither asks
+  `admit` nor refuses a tool, and no prompt line describes a step's bounds.
+  A refusal to grant, an `amend` to widen a step and the back-and-forth those
+  cost are gone. The optional brief still records the objective and
+  acceptance for the opener's ledger, reports still come back on the same
+  outbox, and the opener may still accept, cancel, fail or seal an
+  assignment. `luros_conversation_create` stays in its own project; only a
+  General Chat, which runs in no project, names the project a hand-off goes
+  to. Installing another project's build is ordinary too — the agent's
+  `installPackage` is not confined by project.
 - **roothide is recognised by the process's own path** (`RoothideRoot`,
   libroothide's own name rule), never by loading libroothide through the
   `.jbroot` link, which is not promised, and never by falling back to
@@ -237,6 +237,20 @@ the same executable in session mode; the workers are its children.
   `com.apple.private.security.storage.AppBundles` and `.AppDataContainers`
   beside `no-sandbox`**, on the app and on the daemon; `no-sandbox` alone
   does not open them on every platform.
+- **In-process plugin HTML renders with `UIWebView` (`WebKitLegacy`), not
+  `WKWebView`.** Luros keeps `com.apple.private.security.no-sandbox` on the
+  app: dropping it put the app into a sandboxed data container (resetting
+  preferences kept at mobile's shared `~/Library/Preferences`) and stripped
+  capabilities the IDE needs. Under `no-sandbox`, every in-process `WKWebView`
+  fails to start `com.apple.WebKit.WebContent` (`WebProcessProxy::didFinishLaunching:
+  Invalid connection identifier` behind `failed to do a bootstrap look-up:
+  xpc_error=[159]`), leaving plugin panels, chat cards and HTML overlays blank.
+  `UIWebView` runs in-process on `WebKitLegacy` (verified on iOS 17.3.1
+  roothide under `no-sandbox`: CSS variables, Grid, `Promise`/`async`,
+  `NSURLProtocol` for `luros-plugin://`, and `luros-bridge://` JS bridge all
+  work without launching `WebContent` XPC). New user app templates
+  (`uikit-swift`, `uikit-objc`) still omit `no-sandbox` so user apps using
+  `WKWebView` work out of the box.
 - **CI builds; Release publishes what CI built.** A tag (`v<major>.<minor>.<patch>`)
   starts `ci.yml` on that commit, which compiles, packages and verifies both
   layouts and keeps `build/Packages/` as the artifact `luros-<sha>` for thirty
@@ -446,6 +460,7 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   `git` and `python3`, read only — a missing one is
   the user's package manager's, which the row opens at that package's page);
   `extensionList`, `projectCreate`, `projectCheck`, `projectRename`,
+  `projectConfigureObfuscation`,
   `projectDelete`; `buildStart`,
   `buildAttach`, `buildCancel`; `installPackage`, `removePackage`,
   `installationList`, `respring`, `approvalDigestState`;
@@ -5441,6 +5456,11 @@ Luros toolchain (Apple Command Line Tools 15.3: Swift 5.10, clang) and a
 registered iPhoneOS 17.4 SDK — no xcodebuild, no SwiftPM, no make. It is
 the local answer to the Mac half of the build, and it is a work in
 progress: read what it has not reached before assuming a product builds.
+
+- `python3 Scripts/test-plugin-native-layer.py` and
+  `python3 Scripts/test-plugin-native-socket.py` run signed, isolated native
+  plugin checks on the device without installing an app. See
+  `Documents/PluginNative.md` for fixture boundaries and the Xcode release gate.
 
 - `python3 Scripts/device/build.py --list` names every module the plan
   has; `--modules A B`, `--product lurosd`, `--all`, `--clean`.

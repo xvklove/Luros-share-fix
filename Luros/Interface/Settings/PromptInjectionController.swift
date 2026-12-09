@@ -91,6 +91,7 @@ final class PromptInjectionController: TableController, UITextViewDelegate {
                 ?? UITableViewCell(style: .default, reuseIdentifier: "switch")
             var content = UIListContentConfiguration.valueCell()
             content.text = String(localized: "Enabled")
+            content.leadingGlyph(.promptInjection)
             cell.contentConfiguration = content
             cell.accessoryView = switchView
             cell.selectionStyle = .none

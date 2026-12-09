@@ -387,7 +387,7 @@ final class GitStatusPage: UIViewController, GitPage {
         if session.hasChanges {
             presentGitDialog(
                 title: String(localized: "Pull"),
-                message: String(localized: "The working tree has uncommitted changes. Pulling may cause conflicts. Commit or stage them first if possible. Continue pulling?"),
+                message: String(localized: "The working tree has uncommitted changes. The pull merges over them, which can conflict. Commit or stage them first if possible. Continue pulling?"),
                 actions: [
                     .init(title: String(localized: "Cancel")) {},
                     .init(title: String(localized: "Continue Pull")) { [weak self] in self?.startPull() },
@@ -398,11 +398,80 @@ final class GitStatusPage: UIViewController, GitPage {
         startPull()
     }
 
-    private func startPull() {
+    /// A pull that reconciles: it moves the branch on when it can, merges
+    /// when the remote moved on too, and says what it did. Only a merge that
+    /// stops on conflicts asks a question, because only that one leaves work
+    /// in the tree for the reader.
+    private func startPull(thenAfter after: (() -> Void)? = nil) {
         busy = true
         Task { @MainActor in
             do {
-                try await session.pullAndWait()
+                let outcome = try await session.pullAndWait()
+                switch outcome {
+                case .upToDate:
+                    host?.gitShowSuccess(String(localized: "Already up to date"))
+                case .fastForward:
+                    host?.gitShowSuccess(String(localized: "Pulled the remote's commits"))
+                case .merged:
+                    host?.gitShowSuccess(String(localized: "Merged the remote's commits into this branch"))
+                case .conflict:
+                    self.showPullConflicts()
+                    busy = false
+                    return
+                }
+                after?()
+            } catch let error as GitTaskError where error.reason == "mergeConflicts" {
+                self.showPullConflicts()
+            } catch {
+                host?.gitShowToast(error.readableMessage)
+            }
+            busy = false
+        }
+    }
+
+    /// The merge a pull started stopped on conflicts: the paths, and the two
+    /// ways out — keep the branch's own side, or put the branch back.
+    private func showPullConflicts() {
+        let paths = session.conflicted.map(\.path)
+        let listed = paths.prefix(5).joined(separator: "\n")
+        let more = paths.count > 5
+            ? "\n" + String(localized: "and \(paths.count - 5) more")
+            : ""
+        presentGitDialog(
+            title: String(localized: "Pull Stopped on Conflicts"),
+            message: paths.isEmpty
+                ? String(localized: "The merge is in progress. Resolve the conflicts and commit, or abort it.")
+                // One interpolation: two beside each other read as "%@%@",
+                // which is a key no reader can recognise in the catalogue.
+                : String(localized: "The merge is in progress. These paths conflict:\n\(listed + more)\n\nKeep your side, or abort the merge and leave the branch as it was."),
+            actions: [
+                .init(title: String(localized: "Abort Merge")) { [weak self] in self?.abortPullMerge() },
+                .init(title: String(localized: "Keep My Version")) { [weak self] in self?.keepMyVersion() },
+            ],
+        )
+    }
+
+    private func abortPullMerge() {
+        busy = true
+        Task { @MainActor in
+            do {
+                try await session.abortMerge()
+                host?.gitShowSuccess(String(localized: "Merge aborted"))
+            } catch {
+                host?.gitShowToast(error.readableMessage)
+            }
+            busy = false
+        }
+    }
+
+    /// Takes the branch's own side of every conflicting path and commits the
+    /// merge with it, as `git checkout --ours` and a commit do.
+    private func keepMyVersion() {
+        busy = true
+        Task { @MainActor in
+            do {
+                try await session.keepOurs()
+                host?.gitShowSuccess(String(localized: "Kept your version"))
             } catch {
                 host?.gitShowToast(error.readableMessage)
             }
@@ -450,6 +519,83 @@ final class GitStatusPage: UIViewController, GitPage {
         Task { @MainActor in
             do {
                 try await session.pushAndWait(branch: branch)
+                host?.gitShowSuccess(String(localized: "Pushed"))
+            } catch let error as GitTaskError where error.reason == "rejected" {
+                self.showPushRejected(branch: branch)
+            } catch let error as GitTaskError where error.reason == "remoteChanged" {
+                host?.gitShowToast(String(localized: "The remote's branch changed again while pushing. Try once more."))
+            } catch {
+                host?.gitShowToast(error.readableMessage)
+            }
+            busy = false
+        }
+    }
+
+    /// The remote has commits this branch does not. Both ways out are one
+    /// tap: take them in, or replace them.
+    private func showPushRejected(branch: String) {
+        presentGitDialog(
+            title: String(localized: "The Remote Has New Commits"),
+            message: String(localized: "\(branch) on the remote has commits this branch does not. Merge them in and push, or replace them with this branch."),
+            actions: [
+                .init(title: String(localized: "Cancel")) {},
+                .init(title: String(localized: "Overwrite the Remote")) { [weak self] in
+                    self?.confirmOverwrite(branch: branch)
+                },
+                .init(title: String(localized: "Pull & Push")) { [weak self] in
+                    self?.pullAndPush(branch: branch)
+                },
+            ],
+        )
+    }
+
+    private func pullAndPush(branch: String) {
+        busy = true
+        Task { @MainActor in
+            do {
+                let outcome = try await session.pullAndWait()
+                if outcome == .conflict {
+                    self.showPullConflicts()
+                    busy = false
+                    return
+                }
+            } catch let error as GitTaskError where error.reason == "mergeConflicts" {
+                self.showPullConflicts()
+                busy = false
+                return
+            } catch {
+                host?.gitShowToast(error.readableMessage)
+                busy = false
+                return
+            }
+            busy = false
+            self.startPush(branch: branch)
+        }
+    }
+
+    private func confirmOverwrite(branch: String) {
+        presentGitDialog(
+            title: String(localized: "Overwrite the Remote?"),
+            message: String(localized: "The commits \(branch) on the remote has now are replaced by this branch, and what is replaced is lost."),
+            actions: [
+                .init(title: String(localized: "Cancel")) {},
+                .init(title: String(localized: "Overwrite"), destructive: true) { [weak self] in
+                    self?.forcePush(branch: branch)
+                },
+            ],
+        )
+    }
+
+    private func forcePush(branch: String) {
+        busy = true
+        Task { @MainActor in
+            do {
+                let handle = try await session.forcePush(branch: branch)
+                try await session.follow(handle)
+                await session.reload()
+                host?.gitShowSuccess(String(localized: "Overwrote the remote"))
+            } catch let error as GitTaskError where error.reason == "remoteChanged" {
+                host?.gitShowToast(String(localized: "The remote's branch changed again while pushing. Try once more."))
             } catch {
                 host?.gitShowToast(error.readableMessage)
             }
@@ -1126,7 +1272,7 @@ private final class GitFileCell: UITableViewCell {
             make.leading.equalToSuperview().offset(60)
             make.trailing.equalToSuperview()
             make.bottom.equalToSuperview()
-            make.height.equalTo(1 / UIScreen.main.scale)
+            make.height.equalTo(Hairline.length(for: self))
         }
         action.tintColor = GitTheme.onSurfaceVariant
         action.addAction(UIAction { [weak self] _ in self?.onAction?() }, for: .touchUpInside)
@@ -1272,7 +1418,7 @@ private final class GitDirCell: UITableViewCell {
             make.leading.equalToSuperview().offset(60)
             make.trailing.equalToSuperview()
             make.bottom.equalToSuperview()
-            make.height.equalTo(1 / UIScreen.main.scale)
+            make.height.equalTo(Hairline.length(for: self))
         }
     }
 

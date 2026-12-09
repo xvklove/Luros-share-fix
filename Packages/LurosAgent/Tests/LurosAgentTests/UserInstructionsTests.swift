@@ -118,7 +118,7 @@ struct UserInstructionsTests {
         // and the rest is named, not quoted.
         let most = String(repeating: "规", count: CustomInstructionsStore.maximumCharacters)
         let full = UserInstructions(allChats: .text(most), project: .text(most))
-        let before = PromptState(instructions: nil, userInstructions: saved, skills: [], memory: [], environment: "# Environment\n- a", buildSystem: .luros)
+        let before = PromptState(instructions: nil, userInstructions: saved, skills: [], memory: [], environment: "# Environment\n- a", buildSystem: .luros, injected: "")
         var after = before
         after.userInstructions = full
         after.environment = "# Environment\n" + (0 ..< 400).map { "- line \($0)" }.joined(separator: "\n")

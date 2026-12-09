@@ -182,6 +182,8 @@ public protocol AgentHostBackend: Sendable {
     /// One call in that session; `notFound` once the extension has exited.
     func callToolExtension(_ request: ToolExtensionCallRequest) async throws -> ToolExtensionCallResponse
     func closeToolExtension(sessionID: String) async throws
+    /// Asks lurosd-session to ensure the standalone mobile plugin host is running.
+    func ensurePluginHost(forceStart: Bool) async
     /// The linked package repository, the GitHub sign-in and each build's
     /// package record, read before luros_package_publish asks.
     func packagePublication(_ request: PackagePublicationRequest) async throws -> PackagePublication
@@ -298,6 +300,8 @@ public extension AgentHostBackend {
     }
 
     func closeToolExtension(sessionID _: String) async throws {}
+
+    func ensurePluginHost(forceStart _: Bool) async {}
 
     func packagePublication(_: PackagePublicationRequest) async throws -> PackagePublication {
         throw ToolDeniedError(message: "publishing packages is not available here")

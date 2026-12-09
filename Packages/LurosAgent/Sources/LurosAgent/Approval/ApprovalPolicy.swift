@@ -60,6 +60,8 @@ public struct InvocationFacts: Sendable, Hashable {
         /// A tool of an installed agent tool extension; treated as an MCP
         /// tool is, whatever risk its manifest declares.
         case toolExtension(ExtensionTool)
+        /// A dynamic JS plugin tool or built-in plugin Creator management tool.
+        case plugin(PluginToolBinding)
     }
 
     /// For git_branch_delete: the branch, the remote it goes from when one
@@ -315,6 +317,14 @@ public struct ApprovalPolicy: Sendable, Hashable {
             // starts it and passes the call on, deciding nothing again.
             return .ask(
                 reason: "\(tool.name) is a tool of \(tool.extensionName) \(tool.extensionVersion), an agent tool extension that runs in its own process. Review it before running.",
+                detail: .none,
+            )
+        case let .plugin(binding):
+            if binding.isReadOnly || binding.isCreatorTool {
+                return .allow(.relaxed)
+            }
+            return .ask(
+                reason: "\(binding.name) is provided by plugin \(binding.pluginName) (\(binding.pluginID)). Review it before running.",
                 detail: .none,
             )
         case let .local(tool):

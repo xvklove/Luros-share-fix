@@ -43,6 +43,8 @@ for other in ["https://example.com/conversation/x", "file:///tmp/a.apeproj", "ig
 require(LurosLink.conversation(session).url.absoluteString == "lurosdev://conversation/\(session)", "The documented form")
 require(LurosLink.project("I3 Chain Tweak").url.absoluteString == "lurosdev://project/I3%20Chain%20Tweak", "Spaces escaped")
 require(LurosLink.app.url.absoluteString == "lurosdev://", "The app")
+require(LurosLink.petSettings.url.absoluteString == "lurosdev://pet-settings", "Pet settings")
+require(LurosLink(url: LurosLink.petSettings.url) == .petSettings, "Pet settings round trip")
 require(LurosLink.chat(prompt: "Fix the build").url.absoluteString == "lurosdev://chat?prompt=Fix%20the%20build", "A prompt")
 require(LurosLink.chat(prompt: "").url.absoluteString == "lurosdev://chat", "No prompt")
 for prompt in ["a&b=c+d", "line one\nline two\ttab", "100% 相机 #tag ?q", ""] {

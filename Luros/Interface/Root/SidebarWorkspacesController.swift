@@ -84,14 +84,20 @@ final class SidebarWorkspacesController: UIViewController {
     /// The three things the page draws, as the sidebar works them out.
     func update(projects: [ProjectSummary], current: ProjectSummary?, chats: [ChatSummary]) {
         let changedProjects = self.projects != projects
+        let changedCurrent = self.current?.name != current?.name
+        let changedChats = self.chats != chats
         self.projects = projects
         self.current = current
         self.chats = chats
         guard isViewLoaded else { return }
-        if changedProjects || dataSource.snapshot().itemIdentifiers.isEmpty {
+        let isEmpty = dataSource.snapshot().itemIdentifiers.isEmpty
+        guard changedProjects || changedCurrent || changedChats || isEmpty else { return }
+        if changedProjects || isEmpty {
             applySnapshot()
-        } else {
+        } else if changedChats {
             applySnapshot(reloads: true)
+        } else {
+            selectCurrent()
         }
     }
 

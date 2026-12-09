@@ -91,6 +91,7 @@ let package = Package(
             name: "LurosGit",
             dependencies: [
                 "LurosCore",
+                "LurosProtocol",
                 "LurosGitOptions",
                 .product(name: "GitKit", package: "libgit2.xcframework"),
             ],

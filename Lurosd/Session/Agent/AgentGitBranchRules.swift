@@ -98,6 +98,8 @@ enum AgentGitBranchRules {
                     && (arguments["no_fast_forward"]?.boolValue ?? false) == value.noFastForward
             case .gitMergeAbort:
                 return tool(.gitMergeAbort, try request.decode(GitMergeAbortRequest.self).projectID)
+            case .gitMergeKeepOurs:
+                return tool(.gitMerge, try request.decode(GitMergeKeepOursRequest.self).projectID)
             default:
                 return false
             }

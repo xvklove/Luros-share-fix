@@ -75,7 +75,7 @@ final class DefaultModelsController: TableController {
                 for index in accounts.indices where accounts[index].models?.isEmpty != false {
                     do {
                         accounts[index].models = try await LurosService.app
-                            .agentModelList(provider: accounts[index].provider).models
+                            .agentModelList(provider: accounts[index].provider, accountID: accounts[index].storeID).models
                     } catch {
                         // Keep the account visible even if this provider's model catalog is unavailable.
                     }
@@ -90,10 +90,23 @@ final class DefaultModelsController: TableController {
         }
     }
 
+    /// What each default's row is for: the turn it names, drawn the way the
+    /// page that sets the same thing draws it.
+    private static func glyph(for kind: Preferences.DefaultModelKind) -> SettingsGlyph {
+        switch kind {
+        case .promptRewrite: .promptInjection
+        case .compression: .compression
+        case .title: .title
+        case .vision: .vision
+        case .imageGeneration: .imageGeneration
+        case .derivedConversation: .channel
+        }
+    }
+
     private func cell(in tableView: UITableView, row: Row) -> UITableViewCell {
         let reusable = tableView.dequeueReusableCell(withIdentifier: ModelValueCell.reuseIdentifier)
         let cell = (reusable as? ModelValueCell) ?? ModelValueCell()
-        cell.configure(title: row.kind.title, value: row.detail)
+        cell.configure(title: row.kind.title, value: row.detail, glyph: Self.glyph(for: row.kind))
         return cell
     }
 
@@ -124,16 +137,23 @@ final class DefaultModelsController: TableController {
             let models = account.models ?? []
             guard !models.isEmpty else { return nil }
             return ComposerChoiceSheet.Group(
-                title: account.account ?? account.provider.displayName,
+                title: AccountNames.groupTitle(for: account, among: accounts),
                 choices: models.map { model in
                     ComposerChoiceSheet.Choice(
                         title: account.displayName(for: model),
                         subtitle: account.catalogTitle(for: model) == nil ? nil : model,
-                        isSelected: current?.provider == account.provider && current?.model == model,
-                        modelTest: AgentModelTestRequest(provider: account.provider, model: model),
+                        isSelected: current.map {
+                            AccountNames.matching(account, provider: $0.provider, storeID: $0.accountID)
+                                && $0.model == model
+                        } ?? false,
+                        modelTest: AgentModelTestRequest(
+                            provider: account.provider,
+                            accountID: account.storeID,
+                            model: model,
+                        ),
                     ) { [weak self] in
                         Preferences.DefaultModels.save(
-                            .init(provider: account.provider, model: model),
+                            .init(provider: account.provider, accountID: account.storeID, model: model),
                             for: kind,
                         )
                         self?.updateRows()
@@ -162,11 +182,16 @@ private final class ModelValueCell: UITableViewCell {
 
     private let titleLabel = UILabel()
     private let valueLabel = UILabel()
+    private let iconView = UIImageView()
 
     init() {
         super.init(style: .default, reuseIdentifier: Self.reuseIdentifier)
         accessoryType = .disclosureIndicator
         selectionStyle = .default
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(iconView)
 
         titleLabel.font = .preferredFont(forTextStyle: .body)
         titleLabel.adjustsFontForContentSizeCategory = true
@@ -188,7 +213,11 @@ private final class ModelValueCell: UITableViewCell {
         }
         let margin = contentView.layoutMarginsGuide
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: margin.leadingAnchor),
+            iconView.leadingAnchor.constraint(equalTo: margin.leadingAnchor),
+            iconView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: SettingsGlyph.slot.width),
+            iconView.heightAnchor.constraint(equalToConstant: SettingsGlyph.size.height),
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
             titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             titleLabel.topAnchor.constraint(greaterThanOrEqualTo: margin.topAnchor),
             valueLabel.trailingAnchor.constraint(equalTo: margin.trailingAnchor),
@@ -210,9 +239,10 @@ private final class ModelValueCell: UITableViewCell {
         fatalError("Use init()")
     }
 
-    func configure(title: String, value: String) {
+    func configure(title: String, value: String, glyph: SettingsGlyph) {
         titleLabel.text = title
         valueLabel.text = value
+        iconView.image = glyph.image
         accessibilityLabel = title
         accessibilityValue = value
     }

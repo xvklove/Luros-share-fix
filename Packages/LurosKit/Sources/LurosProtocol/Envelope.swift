@@ -147,3 +147,10 @@ public struct LurosError: Error, Codable, Sendable, Equatable, CustomStringConve
         message.isEmpty ? code.rawValue : "\(code.rawValue): \(message)"
     }
 }
+
+/// Bridges to `NSError` with the code and the message, not Foundation's
+/// "the operation couldn't be completed (… error 1)": a plugin's rejection, a
+/// log line and a crash-free failure all read the reason.
+extension LurosError: LocalizedError {
+    public var errorDescription: String? { description }
+}

@@ -579,6 +579,16 @@ public extension GitRepository {
         return try mergeCommit(branch: branch, parents: [current.commit, theirsID], signature: signature)
     }
 
+    /// The paths a merge in progress left in conflict: both sides changed
+    /// them and nothing has settled them yet.
+    func conflictPaths() throws -> [String] {
+        var index: OpaquePointer?
+        try GitError.check(git_repository_index(&index, pointer), "read the index")
+        guard let index else { throw GitError(.failed, "the repository has no index") }
+        defer { git_index_free(index) }
+        return Self.conflictPaths(index)
+    }
+
     /// Aborts a merge in progress: HEAD's commit back into the index and the
     /// work tree, the merge state cleared. With no merge in progress at all
     /// it is `invalid`.
@@ -601,6 +611,130 @@ public extension GitRepository {
         // as it is in git.
         try GitError.check(git_reset(pointer, object, GIT_RESET_HARD, nil), "abort the merge")
         git_repository_state_cleanup(pointer)
+    }
+
+    /// Settles a merge that stopped on conflicts by keeping this branch's
+    /// side of them, as `git checkout --ours -- <paths>` and then `git add`
+    /// do: each path is written out from HEAD and staged, which drops the
+    /// conflict stages it had. The merge is left to be committed.
+    @discardableResult
+    func keepOurVersion(_ paths: [String]) throws -> [String] {
+        guard git_repository_state(pointer) == Int32(GIT_REPOSITORY_STATE_MERGE.rawValue) else {
+            throw GitError(.invalid, "no merge is in progress")
+        }
+        guard !paths.isEmpty else { return [] }
+        guard let headCommit = head().commit else {
+            throw GitError(.invalid, "HEAD has no commit to take this branch's side from")
+        }
+        var oid = git_oid()
+        try GitError.check(git_oid_fromstr(&oid, headCommit), "read HEAD")
+        var treeish: OpaquePointer?
+        try GitError.check(git_object_lookup(&treeish, pointer, &oid, GIT_OBJECT_COMMIT), "read HEAD's commit")
+        defer { git_object_free(treeish) }
+        let workdir = self.workdir
+        let checkout = CheckoutRecord()
+        // Force: a path the merge left conflicted holds conflict markers the
+        // safe strategy would count as a change to keep.
+        let result = Self.withStrings(paths) { array in
+            checkout.run(strategy: GIT_CHECKOUT_FORCE.rawValue) { options in
+                options.checkout_strategy = GIT_CHECKOUT_FORCE.rawValue
+                options.paths = array
+                return git_checkout_tree(pointer, treeish, &options)
+            }
+        }
+        guard result == 0 else { throw checkout.failure(result, "keep this branch's version") }
+        var index: OpaquePointer?
+        try GitError.check(git_repository_index(&index, pointer), "read the index")
+        defer { git_index_free(index) }
+        for path in paths {
+            var entry = git_index_entry()
+            guard path.withCString({ git_index_get_bypath(index, $0, 0) }) != nil else {
+                throw GitError(.notTracked, "\(path) is not in HEAD, so this branch has no version to keep")
+            }
+            entry.path = (path as NSString).utf8String
+            entry.mode = 0o100644
+            // add_frombuffer with the file's bytes clears every stage of it.
+            entry.mode = GIT_FILEMODE_BLOB.rawValue
+            let data = try Data(contentsOf: workdir.appendingPathComponent(path))
+            let added = data.withUnsafeBytes { bytes -> Int32 in
+                var entry = entry
+                return git_index_add_from_buffer(index, &entry, bytes.baseAddress, bytes.count)
+            }
+            try GitError.check(added, "stage \(path)")
+        }
+        try GitError.check(git_index_write(index), "write the index")
+        return paths
+    }
+
+    /// Commits a merge that stopped on conflicts, once its paths are
+    /// settled: the merge commit has HEAD and the merged branch as parents,
+    /// as `git commit` does while MERGE_HEAD is there, and the merge is over
+    /// afterwards. Paths still in conflict are `conflict`.
+    @discardableResult
+    func commitMerge(message: String, author: GitSignature) throws -> String {
+        guard git_repository_state(pointer) == Int32(GIT_REPOSITORY_STATE_MERGE.rawValue) else {
+            throw GitError(.invalid, "no merge is in progress")
+        }
+        var index: OpaquePointer?
+        try GitError.check(git_repository_index(&index, pointer), "read the index")
+        guard let index else { throw GitError(.failed, "the repository has no index") }
+        defer { git_index_free(index) }
+        if git_index_has_conflicts(index) == 1 {
+            let paths = Self.conflictPaths(index)
+            throw GitError(.conflict, "these paths are still in conflict: " + paths.joined(separator: ", "))
+        }
+        var headOID = git_oid()
+        try GitError.check(git_reference_name_to_id(&headOID, pointer, "HEAD"), "read HEAD")
+        // MERGE_HEAD holds the commits being merged, one line each.
+        var mergeHeads: [git_oid] = []
+        mergeHeads.withUnsafeMutableBufferPointer { _ in }
+        let collected = withUnsafeMutablePointer(to: &mergeHeads) { storage -> Void in
+            _ = git_repository_mergehead_foreach(pointer, { oid, payload in
+                guard let oid, let payload else { return 0 }
+                let heads = payload.assumingMemoryBound(to: [git_oid].self)
+                heads.pointee.append(oid.pointee)
+                return 0
+            }, UnsafeMutableRawPointer(storage))
+        }
+        _ = collected
+        guard !mergeHeads.isEmpty else {
+            git_repository_state_cleanup(pointer)
+            throw GitError(.invalid, "the merge has no commit to merge")
+        }
+        var parentObjects: [OpaquePointer?] = []
+        for oid in [headOID] + mergeHeads {
+            var oid = oid
+            var found: OpaquePointer?
+            try GitError.check(git_object_lookup(&found, pointer, &oid, GIT_OBJECT_COMMIT), "read a parent")
+            parentObjects.append(found)
+        }
+        defer { parentObjects.forEach { git_object_free($0) } }
+        var treeID = git_oid()
+        try GitError.check(git_index_write_tree(&treeID, index), "write the tree")
+        var tree: OpaquePointer?
+        try GitError.check(git_tree_lookup(&tree, pointer, &treeID), "read the tree")
+        defer { git_tree_free(tree) }
+        var signature: UnsafeMutablePointer<git_signature>?
+        try GitError.check(git_signature_now(&signature, author.name, author.email), "make the signature")
+        defer { git_signature_free(signature) }
+        var commitID = git_oid()
+        let code = parentObjects.withUnsafeMutableBufferPointer { buffer in
+            git_commit_create(
+                &commitID,
+                pointer,
+                "HEAD",
+                signature,
+                signature,
+                nil,
+                message + "\n",
+                tree,
+                buffer.count,
+                buffer.baseAddress,
+            )
+        }
+        try GitError.check(code, "commit the merge")
+        git_repository_state_cleanup(pointer)
+        return Self.hex(&commitID)
     }
 
     // MARK: Tags

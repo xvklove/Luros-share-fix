@@ -113,7 +113,6 @@ public actor AccountDesk {
         accounts.reserveCapacity(AgentProvider.signInOrder.count)
         for listedProvider in AgentProvider.signInOrder {
             for provider in Self.listed(listedProvider, stored: stored) {
-                let requested = extraModels[provider.rawValue] ?? []
                 let others = Array(provider.signInMethods.dropFirst())
                 let ids = Self.accountIDs(of: provider, stored: stored)
                 guard !ids.isEmpty else {
@@ -129,6 +128,9 @@ public actor AccountDesk {
                 // Every account the provider has, its first included: one row
                 // each, told apart by the account id (owner, 2026-11-28).
                 for id in ids {
+                let requested = extraModels[id]
+                    ?? (AccountIDs.number(of: id) == nil ? extraModels[provider.rawValue] : nil)
+                    ?? []
                 let accountStarted = DispatchTime.now().uptimeNanoseconds
                 var account = AgentAccount(
                     provider: provider,
@@ -144,7 +146,13 @@ public actor AccountDesk {
                     account.expiresAt = Self.lapses(credentials)
                     let models = onlyExtraModels
                         ? Self.narrowed(requested)
-                        : Self.widened(requested, provider: provider, credentials: credentials)
+                        : Self.widened(
+                            requested,
+                            provider: provider,
+                            storeID: id,
+                            credentials: credentials,
+                            dataRoot: dataRoot,
+                        )
                     account.models = models
                     // A narrower account with no model leaves the catalogs nothing
                     // to name, and reading them for it costs a file check apiece.
@@ -153,6 +161,7 @@ public actor AccountDesk {
                     if !models.isEmpty || !onlyExtraModels {
                         let facts = ProviderModels.catalogFacts(
                             provider,
+                            storeID: id,
                             credentials: credentials,
                             models: models,
                             dataRoot: dataRoot,
@@ -209,9 +218,11 @@ public actor AccountDesk {
     static func widened(
         _ extraModels: [String],
         provider: AgentProvider,
+        storeID: String? = nil,
         credentials: OAuthCredentials,
+        dataRoot: LurosDataRoot? = nil,
     ) -> [String] {
-        var models = ProviderModels.list(provider, credentials: credentials)
+        var models = ProviderModels.list(provider, storeID: storeID, credentials: credentials, dataRoot: dataRoot)
         var known = Set(models)
         for id in extraModels where known.insert(id).inserted {
             models.append(id)
@@ -288,7 +299,12 @@ public actor AccountDesk {
         }
         let ids = accountID.map { [$0] }
             ?? ([provider.storeID] + (2 ... AccountIDs.maximum).map { AccountIDs.extra(provider, $0) })
-        let existingCredentials = try? await store.credentials(for: ids[0])
+        var removedCredentials: [(id: String, credentials: OAuthCredentials)] = []
+        for id in ids {
+            if let existing = try? await store.credentials(for: id) {
+                removedCredentials.append((id, existing))
+            }
+        }
         for id in ids {
             if (try? await store.credentials(for: id)) == nil { continue }
             do {
@@ -299,30 +315,30 @@ public actor AccountDesk {
                     "Unable to remove the saved sign-in: \(error.localizedDescription). Try again.",
                 )
             }
+            if provider == .antigravity {
+                AntigravityModelCache.shared.remove(storeID: id, dataRoot: dataRoot)
+            }
         }
-        if let dataRoot, let existingCredentials {
-            let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: existingCredentials)
-            let poolID = QuotaPoolIdentity.poolID(
-                provider: provider,
-                storeID: ids[0],
-                credentials: existingCredentials,
-                usesAPIKey: usesAPIKey,
-            )
-            // Keep deduplicated key pool if another signed-in account still shares the same key digest.
+        if let dataRoot, !removedCredentials.isEmpty {
             let remainingIDs = await store.providerIds()
-            var sharedElsewhere = false
-            if poolID.hasPrefix("key:") {
-                for otherID in remainingIDs {
-                    if let otherCreds = try? await store.credentials(for: otherID),
-                       "key:\(QuotaPoolIdentity.keyDigestPrefix16(for: otherCreds.access))" == poolID
-                    {
-                        sharedElsewhere = true
-                        break
-                    }
+            var remainingDigests: Set<String> = []
+            for otherID in remainingIDs {
+                if let otherCreds = try? await store.credentials(for: otherID) {
+                    remainingDigests.insert("key:\(QuotaPoolIdentity.keyDigestPrefix16(for: otherCreds.access))")
                 }
             }
-            if !sharedElsewhere {
-                QuotaCacheStore(dataRoot: dataRoot).clearPool(poolID: poolID)
+            let cacheStore = QuotaCacheStore(dataRoot: dataRoot)
+            for item in removedCredentials {
+                let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: item.credentials)
+                let poolID = QuotaPoolIdentity.poolID(
+                    provider: provider,
+                    storeID: item.id,
+                    credentials: item.credentials,
+                    usesAPIKey: usesAPIKey,
+                )
+                if !(poolID.hasPrefix("key:") && remainingDigests.contains(poolID)) {
+                    cacheStore.clearPool(poolID: poolID)
+                }
             }
         }
     }
@@ -348,7 +364,16 @@ public actor AccountDesk {
         let stored = await Set(store.providerIds())
         var targets: [(provider: AgentProvider, accountID: String)] = []
         if let single = request.provider {
-            targets = Self.accountIDs(of: single, stored: stored).map { (single, $0) }
+            if let requestedAccount = request.accountID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !requestedAccount.isEmpty
+            {
+                let resolved = AccountIDs.resolved(requestedAccount, for: single)
+                if AccountIDs.belongs(resolved, to: single), stored.contains(resolved) {
+                    targets = [(single, resolved)]
+                }
+            } else {
+                targets = Self.accountIDs(of: single, stored: stored).map { (single, $0) }
+            }
         } else {
             for listedProvider in AgentProvider.signInOrder {
                 for provider in Self.listed(listedProvider, stored: stored) {
@@ -363,28 +388,8 @@ public actor AccountDesk {
             let accountID = target.accountID
             guard var credentials = try? await store.credentials(for: accountID) else { continue }
             let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: credentials)
-            if request.mode != .cachedOnly,
-               !usesAPIKey,
-               credentials.isExpired,
-               !credentials.refresh.isEmpty
-            {
-                let refreshers: [any OAuthProvider] = if let site = KimiSite.site(id: provider.storeID) {
-                    OAuthSubscriptions.refresher(
-                        providerId: site.id,
-                        kimiIdentity: KimiIdentity.identity(recordedIn: credentials),
-                    ).map { [$0] } ?? []
-                } else {
-                    KimiIdentity.refreshers(for: provider.storeID)
-                }
-                let manager = OAuthManager(
-                    source: store,
-                    providers: Self.scoped(refreshers, accountID: accountID, provider: provider),
-                )
-                if let freshAccess = try? await manager.apiKey(for: accountID), !freshAccess.isEmpty {
-                    credentials = (try? await manager.credentials(for: accountID)) ?? credentials
-                    credentials.access = freshAccess
-                    try? await store.store(credentials, for: accountID)
-                }
+            if request.mode != .cachedOnly, !usesAPIKey {
+                credentials = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials)
             }
             descriptors.append(QuotaAccountDescriptor(
                 provider: provider,
@@ -405,6 +410,43 @@ public actor AccountDesk {
         return AgentProviderQuotaResponse(quotas: snapshots)
     }
 
+    private func refreshedCredentials(
+        for provider: AgentProvider,
+        accountID: String,
+        credentials: OAuthCredentials,
+        force: Bool = false,
+    ) async -> OAuthCredentials {
+        guard !credentials.refresh.isEmpty, force || credentials.isExpired else {
+            return credentials
+        }
+        let refreshers: [any OAuthProvider] = if let site = KimiSite.site(id: provider.storeID) {
+            OAuthSubscriptions.refresher(
+                providerId: site.id,
+                kimiIdentity: KimiIdentity.identity(recordedIn: credentials),
+            ).map { [$0] } ?? []
+        } else {
+            KimiIdentity.refreshers(for: provider.storeID)
+        }
+        let manager = OAuthManager(
+            source: store,
+            providers: Self.scoped(refreshers, accountID: accountID, provider: provider),
+        )
+        var updated = credentials
+        if force {
+            guard (try? await manager.reportRejected(credentials.access, for: accountID)) == true,
+                  let renewed = try? await manager.credentials(for: accountID)
+            else { return credentials }
+            updated = renewed
+        } else if let freshAccess = try? await manager.apiKey(for: accountID), !freshAccess.isEmpty {
+            updated = (try? await manager.credentials(for: accountID)) ?? credentials
+            updated.access = freshAccess
+        } else {
+            return credentials
+        }
+        try? await store.store(updated, for: accountID)
+        return updated
+    }
+
     /// A typed key's endpoint host — the one it was given, else its form's
     /// default — which tells two keys apart and is no secret. A
     /// subscription carries no account name kwwk keeps, and a key a browser
@@ -423,6 +465,9 @@ public actor AccountDesk {
     }
 
     static func accountLabel(_ provider: AgentProvider, _ credentials: OAuthCredentials) -> String? {
+        if provider == .antigravity, let email = AntigravityOAuth.email(credentials) {
+            return email
+        }
         if case let .string(base)? = credentials.extras[AgentSignInField.baseURL.rawValue] {
             return URLComponents(string: base)?.host
         }
@@ -444,7 +489,12 @@ public actor AccountDesk {
     /// Accepts the task and starts the flow; its events and final `state`
     /// follow the reply. A method the provider does not offer is refused
     /// before anything starts, and the sign-in still running goes on.
-    public func start(_ request: AgentSignInRequest, taskID: TaskID, reporter: SignInReporter) async throws {
+    public func start(
+        _ request: AgentSignInRequest,
+        taskID: TaskID,
+        dataRoot: LurosDataRoot? = nil,
+        reporter: SignInReporter,
+    ) async throws {
         let method = request.method ?? request.provider.signInMethod
         guard request.provider.signInMethods.contains(method) else {
             throw LurosError(
@@ -463,7 +513,7 @@ public actor AccountDesk {
         let run = SignInRun(taskID: taskID, provider: request.provider, accountID: accountID, method: method)
         running = run
         run.work = Task { [weak self] in
-            await self?.perform(run, reporter: reporter)
+            await self?.perform(run, dataRoot: dataRoot, reporter: reporter)
         }
     }
 
@@ -538,19 +588,77 @@ public actor AccountDesk {
         for provider: AgentProvider,
         accountID: String? = nil,
         limitsFor asked: [String] = [],
+        dataRoot: LurosDataRoot? = nil,
     ) async throws -> AgentModelListResponse {
         let accountID = AccountIDs.resolved(accountID, for: provider)
-        guard let credentials = try await store.credentials(for: accountID) else {
+        guard var credentials = try await store.credentials(for: accountID) else {
             throw LurosError(.notFound, "Sign in to the provider first.")
         }
-        let models = try await ProviderModels.fetch(provider, credentials: credentials)
-        guard ProviderModels.usesAPIKey(provider, credentials: credentials) else {
+        let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: credentials)
+        if !usesAPIKey {
+            credentials = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials)
+        }
+        if provider == .antigravity,
+           let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: credentials.access)
+        {
+            var changed = false
+            if let projectId = meta.projectId, !projectId.isEmpty, AntigravityOAuth.projectId(credentials) != projectId {
+                credentials.extras["projectId"] = .string(projectId)
+                changed = true
+            }
+            if let tier = meta.tier, !tier.isEmpty, AntigravityOAuth.tier(credentials) != tier {
+                credentials.extras["tier"] = .string(tier)
+                changed = true
+            }
+            if let paidTier = meta.paidTier, !paidTier.isEmpty, AntigravityOAuth.paidTier(credentials) != paidTier {
+                credentials.extras["paidTier"] = .string(paidTier)
+                changed = true
+            }
+            if changed {
+                try? await store.store(credentials, for: accountID)
+            }
+        }
+        let models: [String]
+        do {
+            models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: credentials, dataRoot: dataRoot)
+        } catch let error as AntigravityLiveDiscovery.DiscoveryError where error.status == 401 && !credentials.refresh.isEmpty {
+            let renewed = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials, force: true)
+            do {
+                models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: renewed, dataRoot: dataRoot)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as LurosError {
+                throw error
+            } catch {
+                throw LurosError(.unavailable, "Unable to fetch models. You can retry or add a model ID manually.")
+            }
+        } catch let error as AntigravityOAuth.CodeAssistError where error.status == 401 && !credentials.refresh.isEmpty {
+            let renewed = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials, force: true)
+            do {
+                models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: renewed, dataRoot: dataRoot)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as LurosError {
+                throw error
+            } catch {
+                throw LurosError(.unavailable, "Unable to fetch models. You can retry or add a model ID manually.")
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as LurosError {
+            throw error
+        } catch {
+            throw LurosError(.unavailable, "Unable to fetch models. You can retry or add a model ID manually.")
+        }
+        guard usesAPIKey else {
             return AgentModelListResponse(models: models)
         }
         let limits = await ProviderModels.automaticLimits(
             provider,
+            storeID: accountID,
             credentials: credentials,
             models: models + asked.prefix(AgentModelListRequest.maximumLimitsAsked),
+            dataRoot: dataRoot,
         )
         return AgentModelListResponse(models: models, limits: limits)
     }
@@ -696,7 +804,7 @@ public actor AccountDesk {
         return SignInOptions(kimiIdentity: KimiIdentity.identity(recordedIn: previous))
     }
 
-    private func perform(_ run: SignInRun, reporter: SignInReporter) async {
+    private func perform(_ run: SignInRun, dataRoot: LurosDataRoot? = nil, reporter: SignInReporter) async {
         let taskID = run.taskID
         do {
             let options = await options(for: run)
@@ -714,6 +822,14 @@ public actor AccountDesk {
             } catch {
                 // A store error names a status, never the secret.
                 throw LurosError(.internal, "Unable to save your sign-in: \(error.localizedDescription). Try again.")
+            }
+            if run.provider == .antigravity, !(store is DeliveredCredentialSource) {
+                _ = try? await ProviderModels.fetch(
+                    .antigravity,
+                    storeID: run.accountID,
+                    credentials: signedIn,
+                    dataRoot: dataRoot,
+                )
             }
             reporter.finish(taskID, .succeeded, "You are signed in.")
         } catch {

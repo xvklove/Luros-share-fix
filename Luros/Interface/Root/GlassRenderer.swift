@@ -21,6 +21,79 @@ final class GlassRenderer {
         var dark: Bool
     }
 
+    /// Per-view triple-buffered backdrop upload cache: avoids cross-view size
+    /// thrashing on the shared singleton and prevents CPU `texture.replace`
+    /// from overwriting a shared texture still being sampled by an in-flight
+    /// GPU frame.
+    final class SurfaceCache {
+        private struct Slot {
+            var pixels: [UInt8]
+            var texture: MTLTexture
+        }
+
+        private static let slotCount = 3
+        private var width = 0
+        private var height = 0
+        private var slots: [Slot] = []
+        private var nextIndex = 0
+
+        fileprivate func renderAndUpload(
+            width: Int,
+            height: Int,
+            scale: CGFloat,
+            boundsHeight: CGFloat,
+            backdrop: CALayer,
+            device: MTLDevice
+        ) -> MTLTexture? {
+            if self.width != width || self.height != height || slots.count != Self.slotCount {
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm,
+                    width: width,
+                    height: height,
+                    mipmapped: false
+                )
+                descriptor.usage = [.shaderRead]
+                descriptor.storageMode = .shared
+                var rebuilt: [Slot] = []
+                rebuilt.reserveCapacity(Self.slotCount)
+                for _ in 0 ..< Self.slotCount {
+                    guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+                    rebuilt.append(Slot(pixels: [UInt8](repeating: 0, count: width * height * 4), texture: texture))
+                }
+                self.width = width
+                self.height = height
+                slots = rebuilt
+                nextIndex = 0
+            }
+            let index = nextIndex
+            nextIndex = (nextIndex + 1) % Self.slotCount
+            slots[index].pixels.withUnsafeMutableBytes { raw in
+                guard let ctx = CGContext(
+                    data: raw.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                ) else { return }
+                ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+                ctx.scaleBy(x: scale, y: scale)
+                ctx.translateBy(x: 0, y: boundsHeight)
+                ctx.scaleBy(x: 1, y: -1)
+                backdrop.render(in: ctx)
+            }
+            let texture = slots[index].texture
+            texture.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: slots[index].pixels,
+                bytesPerRow: width * 4
+            )
+            return texture
+        }
+    }
+
     static let shared = GlassRenderer()
 
     private(set) var isReady = false
@@ -81,7 +154,7 @@ final class GlassRenderer {
         }
     }
 
-    func draw(_ request: Request, into layer: CAMetalLayer) {
+    func draw(_ request: Request, into layer: CAMetalLayer, cache: SurfaceCache? = nil) {
         guard isReady,
               let device,
               let queue,
@@ -91,44 +164,23 @@ final class GlassRenderer {
         else { return }
 
         // Capture the backdrop layer into a texture Metal can read: render the
-        // backdrop into a context, then upload.
+        // backdrop into a context, then upload. Reuse a per-view triple-buffered
+        // CPU buffer and texture while dimensions stay unchanged to avoid heap
+        // churn without racing in-flight GPU reads.
         let scale = request.scale
         let size = CGSize(width: request.bounds.width * scale, height: request.bounds.height * scale)
         let width = Int(size.width), height = Int(size.height)
         guard width > 0, height > 0 else { return }
 
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        pixels.withUnsafeMutableBytes { raw in
-            guard let ctx = CGContext(
-                data: raw.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            ) else { return }
-            ctx.scaleBy(x: scale, y: scale)
-            ctx.translateBy(x: 0, y: request.bounds.height)
-            ctx.scaleBy(x: 1, y: -1)
-            request.backdrop.render(in: ctx)
-        }
-
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
+        let surfaceCache = cache ?? SurfaceCache()
+        guard let texture = surfaceCache.renderAndUpload(
             width: width,
             height: height,
-            mipmapped: false
-        )
-        descriptor.usage = [.shaderRead]
-        descriptor.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: descriptor) else { return }
-        texture.replace(
-            region: MTLRegionMake2D(0, 0, width, height),
-            mipmapLevel: 0,
-            withBytes: pixels,
-            bytesPerRow: width * 4
-        )
+            scale: scale,
+            boundsHeight: request.bounds.height,
+            backdrop: request.backdrop,
+            device: device
+        ) else { return }
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture

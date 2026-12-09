@@ -62,6 +62,19 @@
     {"op": "expect", "request": {"step": "remove", "state": "succeeded"}},
     {"op": "installationList", "label": "removed",
      "request": {"packageID": "local.luros.console-build-check"}},
-    {"op": "expect", "request": {"step": "removed", "path": "response.installations.0", "exists": false}}
+    {"op": "expect", "request": {"step": "removed", "path": "response.installations.0", "exists": false}},
+
+    {"op": "projectConfigureObfuscation", "label": "obfuscation-on", "request": {
+      "projectID": "${project.response.projectID}", "configuration": "release", "enabled": true
+    }},
+    {"op": "expect", "request": {"step": "obfuscation-on", "path": "response.enabled", "equals": true}},
+    {"op": "expect", "request": {"step": "obfuscation-on", "path": "response.descriptionDigests.build", "exists": true}},
+    {"op": "projectConfigureObfuscation", "label": "obfuscation-off", "request": {
+      "projectID": "${project.response.projectID}", "configuration": "release", "enabled": false
+    }},
+    {"op": "expect", "request": {"step": "obfuscation-off", "path": "response.enabled", "equals": false}},
+    {"op": "projectCheck", "label": "check-after-obfuscation",
+     "request": {"projectID": "${project.response.projectID}"}},
+    {"op": "expect", "request": {"step": "check-after-obfuscation", "path": "response.passed", "equals": true}}
   ]
 }

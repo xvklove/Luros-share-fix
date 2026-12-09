@@ -322,6 +322,7 @@ final class GitRemoteServiceTests: XCTestCase {
         let upToDate = try git.pull(git.preparePull(GitPullRequest(projectID: id)), reporter: pullLog.reporter)
         XCTAssertEqual(upToDate, .object([
             "branch": .string("main"), "from": .string(first), "to": .string(first), "upToDate": .bool(true),
+            "outcome": .string("upToDate"),
         ]))
 
         // The seed moves on; fetch sees it, pull takes it.
@@ -338,6 +339,7 @@ final class GitRemoteServiceTests: XCTestCase {
         ]))
         let pulled = try git.pull(git.preparePull(GitPullRequest(projectID: id)), reporter: .silent)
         XCTAssertEqual(pulled["upToDate"], .bool(false))
+        XCTAssertEqual(pulled["outcome"], .string("fastForward"))
         XCTAssertEqual(pulled["to"], .string(second))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("README"), encoding: .utf8), "two\n")
 
@@ -538,6 +540,122 @@ final class GitRemoteServiceTests: XCTestCase {
         XCTAssertEqual(state["state"]?.stringValue, TaskState.failed.rawValue, "\(log.kinds)")
         XCTAssertEqual(state["reason"]?.stringValue, "notFastForward")
         XCTAssertNotNil(state["message"]?.stringValue)
+    }
+
+    /// The page's own pull over a branch an automated commit moved on: it
+    /// merges instead of failing, and the task says which.
+    func testAReconcilePullMergesInsteadOfFailing() async throws {
+        let home = try TemporaryHome(self)
+        let (url, seed) = try bareRemote(home)
+        let id = "8a6f3c1e-0000-4000-8000-000000000112"
+        let root = try project(home, name: "Space", id: id, kind: "workspace")
+        let log = EventLog()
+        let worker = EnvironmentWorker(layout: home.layout, backend: UnavailableToolchainBackend(), installer: FakeInstaller()) {
+            _, kind, payload in log.append(kind, payload)
+        }
+        worker.git.acceptsLocalRemotes = true
+        _ = try worker.git.setAuthor(GitAuthorSetRequest(authorName: author.name, authorEmail: author.email))
+        let clone = GitCloneIntoRequest(projectID: id, url: url)
+        _ = try worker.git.cloneInto(clone, into: worker.git.checkCloneInto(clone), reporter: .silent)
+
+        try Data("theirs\n".utf8).write(to: seed.workdir.appendingPathComponent("README"))
+        try seed.stage(["README"])
+        try seed.commit(message: "Theirs", author: author)
+        _ = try seed.push()
+        let work = try GitRepository(at: root)
+        try Data("mine\n".utf8).write(to: root.appendingPathComponent("mine.txt"))
+        try work.stage(["mine.txt"])
+        try work.commit(message: "Mine", author: author)
+
+        let request = try ChannelRequest(
+            request: WireRequest(GitPullRequest(projectID: id, strategy: .reconcile)),
+            descriptors: [], taskID: TaskID("pull"),
+        )
+        let (reply, _) = await worker.handle(request)
+        XCTAssertNoThrow(try reply.result.get())
+        for _ in 0 ..< 200 where !(log.last(TaskEvent.stateKind)?["state"]?.stringValue.map { TaskState(rawValue: $0)?.isTerminal == true } ?? false) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let state = try XCTUnwrap(log.last(TaskEvent.stateKind))
+        XCTAssertEqual(state["state"]?.stringValue, TaskState.succeeded.rawValue, "\(log.kinds)")
+        XCTAssertEqual(log.last("result")?["outcome"]?.stringValue, "merged")
+        XCTAssertNil(state["reason"]?.stringValue)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("mine.txt"), encoding: .utf8), "mine\n")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("README"), encoding: .utf8), "theirs\n")
+    }
+
+    /// A reconcile pull that cannot merge without asking ends `conflict`
+    /// with `mergeConflicts`, and its result names the paths.
+    func testAReconcilePullThatConflictsSaysSo() async throws {
+        let home = try TemporaryHome(self)
+        let (url, seed) = try bareRemote(home)
+        let id = "8a6f3c1e-0000-4000-8000-000000000113"
+        let root = try project(home, name: "Space", id: id, kind: "workspace")
+        let log = EventLog()
+        let worker = EnvironmentWorker(layout: home.layout, backend: UnavailableToolchainBackend(), installer: FakeInstaller()) {
+            _, kind, payload in log.append(kind, payload)
+        }
+        worker.git.acceptsLocalRemotes = true
+        _ = try worker.git.setAuthor(GitAuthorSetRequest(authorName: author.name, authorEmail: author.email))
+        let clone = GitCloneIntoRequest(projectID: id, url: url)
+        _ = try worker.git.cloneInto(clone, into: worker.git.checkCloneInto(clone), reporter: .silent)
+
+        try Data("theirs\n".utf8).write(to: seed.workdir.appendingPathComponent("README"))
+        try seed.stage(["README"])
+        try seed.commit(message: "Theirs", author: author)
+        _ = try seed.push()
+        let work = try GitRepository(at: root)
+        try Data("mine\n".utf8).write(to: root.appendingPathComponent("README"))
+        try work.stage(["README"])
+        try work.commit(message: "Mine", author: author)
+
+        let request = try ChannelRequest(
+            request: WireRequest(GitPullRequest(projectID: id, strategy: .reconcile)),
+            descriptors: [], taskID: TaskID("pull"),
+        )
+        let (reply, _) = await worker.handle(request)
+        XCTAssertNoThrow(try reply.result.get())
+        for _ in 0 ..< 200 where !(log.last(TaskEvent.stateKind)?["state"]?.stringValue.map { TaskState(rawValue: $0)?.isTerminal == true } ?? false) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let state = try XCTUnwrap(log.last(TaskEvent.stateKind))
+        XCTAssertEqual(state["state"]?.stringValue, TaskState.failed.rawValue, "\(log.kinds)")
+        XCTAssertEqual(state["reason"]?.stringValue, "mergeConflicts")
+        XCTAssertEqual(log.last("result")?["outcome"]?.stringValue, "conflict")
+        let conflicts = try log.last("result")?["conflicts"]?.decode([String].self)
+        XCTAssertEqual(conflicts, ["README"])
+    }
+
+    /// Keeping this branch's side settles the merge the worker left.
+    func testKeepingOurVersionSettlesTheMergeThroughTheService() async throws {
+        let home = try TemporaryHome(self)
+        let (url, seed) = try bareRemote(home)
+        let id = "8a6f3c1e-0000-4000-8000-000000000114"
+        let root = try project(home, name: "Space", id: id, kind: "workspace")
+        let worker = EnvironmentWorker(layout: home.layout, backend: UnavailableToolchainBackend(), installer: FakeInstaller()) { _, _, _ in }
+        worker.git.acceptsLocalRemotes = true
+        _ = try worker.git.setAuthor(GitAuthorSetRequest(authorName: author.name, authorEmail: author.email))
+        let clone = GitCloneIntoRequest(projectID: id, url: url)
+        _ = try worker.git.cloneInto(clone, into: worker.git.checkCloneInto(clone), reporter: .silent)
+
+        try Data("theirs\n".utf8).write(to: seed.workdir.appendingPathComponent("README"))
+        try seed.stage(["README"])
+        try seed.commit(message: "Theirs", author: author)
+        _ = try seed.push()
+        let work = try GitRepository(at: root)
+        try Data("mine\n".utf8).write(to: root.appendingPathComponent("README"))
+        try work.stage(["README"])
+        let mine = try work.commit(message: "Mine", author: author)
+
+        XCTAssertEqual(
+            try worker.git.pull(worker.git.preparePull(GitPullRequest(projectID: id, strategy: .reconcile)), reporter: .silent)["outcome"],
+            .string("conflict"),
+        )
+        let kept = try worker.git.keepOurs(GitMergeKeepOursRequest(projectID: id))
+        XCTAssertEqual(kept.outcome, .merged)
+        XCTAssertNotEqual(kept.commit, mine)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("README"), encoding: .utf8), "mine\n")
+        XCTAssertEqual(try GitRepository(at: root).status(), [])
     }
 
     // MARK: Settings and credentials

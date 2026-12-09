@@ -26,7 +26,7 @@ final class ProjectDistributionController: TableController {
     }
 
     private enum Row: Hashable {
-        case project, package(BuildBootstrap), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), issue(Int), prepare, unavailable
+        case project, obfuscation(BuildConfiguration), package(BuildBootstrap), publish, target(BuildBootstrap), configuration(BuildConfiguration), checking, ready, blocker(Int), issue(Int), prepare, unavailable
     }
 
     private struct RowContent: Equatable {
@@ -49,6 +49,9 @@ final class ProjectDistributionController: TableController {
     /// The configuration an `.ipa` project builds: it has no bootstrap to
     /// choose between, only Debug or Release.
     private var selectedConfiguration: BuildConfiguration = .release
+    /// Whether each configuration asks for obfuscation, by configuration name,
+    /// read from the manifest with the rest of the project.
+    @objc private dynamic var obfuscationEnabled: [String: Bool] = [:]
     /// Whether the description builds one app as an `.ipa`; read with the
     /// manifest, so the page offers no target for one.
     private var isIPA = false
@@ -164,6 +167,11 @@ final class ProjectDistributionController: TableController {
         case let .configuration(configuration) where configuration != selectedConfiguration:
             selectedConfiguration = configuration
             updateRows()
+        case let .obfuscation(configuration):
+            navigationController?.pushViewController(
+                ProjectObfuscationController(projectName: projectName, configuration: configuration),
+                animated: true,
+            )
         case .prepare:
             prepare()
         default:
@@ -213,6 +221,11 @@ final class ProjectDistributionController: TableController {
             cell.accessoryType = value.selected ? .checkmark : .none
             cell.selectionStyle = .default
             cell.accessibilityTraits = value.selected ? [.button, .selected] : .button
+        case .obfuscation:
+            content.image = UIImage(systemName: value.selected ? "lock.shield.fill" : "lock.shield")
+            content.imageProperties.tintColor = value.selected ? .tintColor : .tertiaryLabel
+            cell.selectionStyle = value.enabled ? .default : .none
+            cell.accessibilityTraits = value.enabled ? .button : [.button, .notEnabled]
         case .checking:
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
@@ -290,9 +303,24 @@ final class ProjectDistributionController: TableController {
                 readiness.append(RowContent(row: .prepare, text: String(localized: "Ask Agent to Prepare")))
             }
         }
-        var sections: [(Section, [RowContent])] = [
-            (.project, [RowContent(row: .project, text: String(localized: "Project"), secondaryText: displayName ?? projectName)]),
+        var projectRows: [RowContent] = [
+            RowContent(row: .project, text: String(localized: "Project"), secondaryText: displayName ?? projectName),
         ]
+        if method == .description {
+            // The switch writes the configuration the page will build: an .ipa
+            // project builds the configuration chosen below it, a package Release.
+            let obfuscationConfiguration: BuildConfiguration = isIPA ? selectedConfiguration : .release
+            let obfuscationOn = obfuscationEnabled[obfuscationConfiguration.rawValue] ?? false
+            let obfuscationState = obfuscationOn ? String(localized: "On") : String(localized: "Off")
+            projectRows.append(RowContent(
+                row: .obfuscation(obfuscationConfiguration),
+                text: String(localized: "Protection"),
+                secondaryText: obfuscationState,
+                spokenValue: obfuscationState,
+                selected: obfuscationOn,
+            ))
+        }
+        var sections: [(Section, [RowContent])] = [(.project, projectRows)]
         let listed = BuildBootstrap.allCases.compactMap { packages[$0] }
         if !listed.isEmpty {
             let rows = listed.map { package in
@@ -365,6 +393,7 @@ final class ProjectDistributionController: TableController {
                 guard !Task.isCancelled else { return }
                 method = project.method
                 isIPA = project.isIPA
+                obfuscationEnabled = project.obfuscation
                 guard project.method.canBuild else {
                     blockers = []
                     issues = []
@@ -525,7 +554,20 @@ enum DistributionProject {
         /// Whether the description packages one app as an `.ipa`, which is
         /// built for a configuration rather than for a bootstrap.
         var isIPA: Bool
+        /// Per configuration, whether its `obfuscation` asks for anything.
+        var obfuscation: [String: Bool]
+        /// Per configuration, each option's state by the name it has in
+        /// `obfuscation`: `swiftReflection` is on when it names anything but
+        /// `full`, every other option is on when it is true.
+        var obfuscationMembers: [String: [String: Bool]]
     }
+
+    /// The options the obfuscation page lists, by their name in `obfuscation`.
+    static let obfuscationOptionNames = [
+        "stringEncryption", "bogusControlFlow", "instructionSubstitution",
+        "autoObjCRename", "deadStrip", "stripAll", "hideInlines",
+        "cxxObfusheader", "swiftReflection",
+    ]
 
     static func resolve(named name: String) async throws -> Manifest {
         try await Task.detached { () throws -> Manifest in
@@ -548,12 +590,36 @@ enum DistributionProject {
             {
                 package = (packageID, version)
             }
+            var obfuscation: [String: Bool] = [:]
+            var obfuscationMembers: [String: [String: Bool]] = [:]
+            for (name, config): (String, BuildConfiguration) in [("Debug", .debug), ("Release", .release)] {
+                guard case let .object(members)? = value["configurations"]?[name]?["obfuscation"] else { continue }
+                var options: [String: Bool] = [:]
+                for option in obfuscationOptionNames {
+                    options[option] = option == "swiftReflection"
+                        ? ((members[option]?.stringValue).map { $0 != "full" } ?? false)
+                        : members[option]?.boolValue == true
+                }
+                obfuscationMembers[config.rawValue] = options
+                let hasPlugin: (String) -> Bool = { key in
+                    if case let .array(items)? = members[key] {
+                        return !items.isEmpty
+                    }
+                    return false
+                }
+                obfuscation[config.rawValue] = options.values.contains(true)
+                    || members["objcHeaderMap"]?.stringValue != nil
+                    || hasPlugin("clangPassPlugins")
+                    || hasPlugin("swiftPassPlugins")
+            }
             return Manifest(
                 id: id,
                 method: method,
                 package: package,
                 // the description's own format; absent means a .deb
                 isIPA: value["package"]?["format"]?.stringValue == BuildArtifact.ipaFormat,
+                obfuscation: obfuscation,
+                obfuscationMembers: obfuscationMembers,
             )
         }.value
     }

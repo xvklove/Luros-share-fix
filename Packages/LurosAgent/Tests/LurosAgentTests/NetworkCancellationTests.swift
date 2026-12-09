@@ -192,7 +192,7 @@ struct NetworkCancellationTests {
             path: NetworkPath { true },
             patience: .init(secureConnectionPause: 1),
             inner: { _, _, _ in
-                calls.add()
+                calls.add(.handshake)
                 if calls.count == 1 { return first }
                 return await creation.wait()
             },
@@ -254,7 +254,7 @@ struct NetworkCancellationTests {
         let calls = NetworkRecoveryTests.Counter()
 
         func stream(model: Model, context _: Context, options _: StreamOptions?) -> AssistantMessageStream {
-            calls.add()
+            calls.add(.route)
             if calls.count == 1 {
                 first.continuation.push(.start(partial: Self.message(model, "")))
                 return first.stream

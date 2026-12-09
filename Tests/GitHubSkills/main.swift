@@ -211,7 +211,7 @@ require(byFolder["ask"]?.problem == .userInvokedOnly && byFolder["ask"]?.name ==
 require(byFolder["Bad_Name"]?.problem == .invalidName && byFolder["Bad_Name"]?.name == "Bad_Name", "a folder's name kwwk refuses")
 require(byFolder["folded"]?.problem == .noDescription, "a description written as a YAML block")
 require(byFolder["empty"]?.problem == .noDescription, "an empty frontmatter, which kwwk traps on")
-require(byFolder["long"]?.problem == .longDescription, "a description over 1,024 characters")
+require(byFolder["long"]?.problem == nil, "a description over 1,024 characters is accepted")
 require(byFolder["icli"]?.problem == .builtIn, "a built-in's name")
 require(byFolder["linked"]?.problem == .notText, "a SKILL.md that is a link")
 require(byFolder["tdd-copy"]?.problem == nil && byFolder["tdd-copy"]?.name == "tdd", "the same name in another folder")
@@ -226,7 +226,7 @@ selection = GitHubSkillImportPlan.toggling("tdd-copy", in: selection, candidates
 require(selection == ["tdd-copy"], "a second skill of one name replaces the first in the selection")
 require(GitHubSkillImportPlan.toggling("ask", in: selection, candidates: scan.candidates) == selection, "a refused skill is never ticked")
 require(GitHubSkillImportPlan.toggling("tdd-copy", in: selection, candidates: scan.candidates).isEmpty, "a tap unticks")
-require(GitHubSkillImportPlan.all(of: scan.candidates) == [".claude/skills/hidden-one", "tdd-copy"], "Select All takes the first of each name")
+require(GitHubSkillImportPlan.all(of: scan.candidates) == [".claude/skills/hidden-one", "long", "tdd-copy"], "Select All takes the first of each name")
 
 // MARK: - Importing
 

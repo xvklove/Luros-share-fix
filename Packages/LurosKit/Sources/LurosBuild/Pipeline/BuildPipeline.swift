@@ -35,6 +35,8 @@ public final class BuildPipeline: @unchecked Sendable {
     @objc private dynamic var merged: [String: String] = [:]
     private var dsyms: [BuildProducts.DSYM] = []
     @objc private dynamic var logHandle: FileHandle?
+    private var stagedObfusheaderDirectory: String?
+    private var autoObjCMaps: [String: ObfuscationSupport.AutoObjCMap] = [:]
 
     public init(inputs: BuildInputs, reporter: BuildReporter, cancellation: BuildCancellation) {
         self.inputs = inputs
@@ -48,6 +50,39 @@ public final class BuildPipeline: @unchecked Sendable {
 
     private var configuration: ProjectDocument.Configuration {
         project.configuration(inputs.configuration)
+    }
+
+    private var obfuscation: ProjectDocument.Obfuscation? {
+        configuration.obfuscation
+    }
+
+    /// The configuration's IR-level control-flow obfuscation.
+    private var irControlFlow: ObfuscationSupport.IRControlFlowOptions {
+        ObfuscationSupport.IRControlFlowOptions(
+            bogusControlFlow: obfuscation?.bogusControlFlow == true,
+            instructionSubstitution: obfuscation?.instructionSubstitution == true
+        )
+    }
+
+    /// Whether a module is written as IR first and rewritten afterwards.
+    private var rewritesIR: Bool {
+        obfuscation?.stringEncryption == true || irControlFlow.isActive
+    }
+
+    /// Flags for the compile that turns a rewritten module into an object:
+    /// the IR pipeline would fold a substitution back into the plain
+    /// operation, while code generation stays at the configuration's level.
+    private var irRecompileFlags: [String] {
+        irControlFlow.isActive ? ["-Xclang", "-disable-llvm-passes"] : []
+    }
+
+    /// What the IR stage changed, in the words of the build log.
+    private func irSummary(_ report: ObfuscationSupport.IRObfuscationReport) -> String {
+        var parts: [String] = []
+        if report.strings > 0 { parts.append("\(report.strings) IR string(s)") }
+        if report.opaqueBranches > 0 { parts.append("\(report.opaqueBranches) opaque branch(es)") }
+        if report.substitutions > 0 { parts.append("\(report.substitutions) substitution(s)") }
+        return parts.isEmpty ? "IR unchanged" : parts.joined(separator: ", ")
     }
 
     private var architectures: [Architecture] {
@@ -277,8 +312,142 @@ public final class BuildPipeline: @unchecked Sendable {
             let resolved = try ProjectFiles.resolve(path, in: inputs.projectRoot)
             flags += ["-I", resolved, "-Xcc", "-I" + resolved]
         }
+        if obfuscation?.cxxObfusheader == true {
+            let includeDir = try ensureObfusheaderInclude()
+            flags += ["-I", includeDir, "-Xcc", "-I" + includeDir]
+        }
+        if obfuscation?.stringEncryption != true {
+            flags += ["-Xcc", "-DLUROS_OBF_STR(s)=s"]
+        }
         flags += (configuration.cxxFlags ?? []).flatMap { ["-Xcc", $0] }
+        if obfuscation?.hideInlines == true {
+            flags += ["-Xcc", "-fvisibility-inlines-hidden"]
+        }
         return flags
+    }
+
+    private func ensureObfusheaderInclude() throws -> String {
+        if let existing = stagedObfusheaderDirectory {
+            return existing
+        }
+        let directory = work.appendingPathComponent("obfusheader-include")
+        try makeDirectory(directory.path)
+        let headerURL = directory.appendingPathComponent("obfusheader.h")
+        try Data(EmbeddedObfusheader.header.utf8).write(to: headerURL, options: .atomic)
+        stagedObfusheaderDirectory = directory.path
+        return directory.path
+    }
+
+    private func swiftObfuscationFlags() throws -> [String] {
+        var out: [String] = []
+        if let reflection = obfuscation?.swiftReflection {
+            switch reflection {
+            case .full:
+                break
+            case .withoutNames:
+                out += ["-Xfrontend", "-disable-reflection-names"]
+            case .none:
+                out += ["-Xfrontend", "-disable-reflection-metadata"]
+            }
+        }
+        for plugin in obfuscation?.swiftPassPlugins ?? [] {
+            let resolved = try ProjectFiles.resolve(plugin, in: inputs.projectRoot)
+            out.append("-load-pass-plugin=" + resolved)
+        }
+        return out
+    }
+
+    private func stageSwiftSources(
+        _ paths: [(full: String, relative: String)],
+        into subdirectory: String,
+    ) throws -> (paths: [String], encrypted: Bool, passthroughStub: String?) {
+        let wantsEncryption = obfuscation?.stringEncryption == true
+        let hasMarker = ObfuscationSupport.containsMarker(in: paths.map(\.full))
+        if !wantsEncryption {
+            guard hasMarker else {
+                return (paths.map(\.relative), false, nil)
+            }
+            let dir = work.appendingPathComponent("staged/\(subdirectory)")
+            try makeDirectory(dir.path)
+            let stub = dir.appendingPathComponent("LurosObfuscationSupport.swift")
+            try Data(ObfuscationSupport.swiftPassthroughStub.utf8).write(to: stub, options: .atomic)
+            return (paths.map(\.relative) + [stub.path], false, stub.path)
+        }
+        guard hasMarker else {
+            return (paths.map(\.relative), false, nil)
+        }
+        let stageRoot = work.appendingPathComponent("staged/\(subdirectory)")
+        var out: [String] = []
+        var anyEncrypted = false
+        for item in paths {
+            let text = try String(contentsOfFile: item.full, encoding: .utf8)
+            let (rewritten, count) = try ObfuscationSupport.rewriteStrings(
+                in: text,
+                language: .swift,
+                objcARC: false,
+                filePath: item.relative
+            )
+            if count > 0 {
+                let target = stageRoot.appendingPathComponent(item.relative)
+                try makeDirectory(target.deletingLastPathComponent().path)
+                try Data(rewritten.utf8).write(to: target, options: .atomic)
+                out.append(target.path)
+                anyEncrypted = true
+            } else {
+                out.append(item.relative)
+            }
+        }
+        return (out, anyEncrypted, nil)
+    }
+
+    private func autoObjCMap(
+        for product: ProjectDocument.Product,
+        plan: ProductSourcePlan,
+        swiftHeaderPath: String?,
+        bridgingHeaderPath: String?,
+        headerSearchPaths: [String],
+        supportIncludes: [String]
+    ) throws -> ObfuscationSupport.AutoObjCMap? {
+        guard obfuscation?.autoObjCRename == true, plan.usesObjC else { return nil }
+        if let existing = autoObjCMaps[product.id] {
+            return existing
+        }
+        let objcFiles = try plan.clang
+            .filter { $0.language.isObjC }
+            .map { (full: try ProjectFiles.resolve($0.path, in: inputs.projectRoot), relative: $0.path) }
+        var resourcePlists = (try? ProjectGlob.expand(product.resources ?? [], in: inputs.projectRoot))?
+            .filter { $0.relative.hasSuffix(".plist") }
+            .map(\.path) ?? []
+        for entry in project.package.layout {
+            if let file = entry.file, file.hasSuffix(".plist"),
+               let resolved = try? ProjectFiles.resolve(file, in: inputs.projectRoot)
+            {
+                resourcePlists.append(resolved)
+            }
+        }
+        let sdkSymbolCache = buildsRoot.appendingPathComponent(
+            ".sdk-symbols/\(inputs.sdk.digest.replacingOccurrences(of: ":", with: "-"))"
+        )
+        let outDir = work.appendingPathComponent("obfuscation")
+        let generated = try ObfuscationSupport.generateObjCMap(
+            product: product,
+            objcFiles: objcFiles,
+            projectRoot: inputs.projectRoot,
+            tweakFilter: project.package.tweakFilter,
+            swiftHeaderPath: swiftHeaderPath,
+            excludes: obfuscation?.objcExclude ?? [],
+            outputDirectory: outDir,
+            sdkPath: inputs.sdk.path,
+            frameworks: (product.frameworks ?? []) + (product.weakFrameworks ?? []),
+            supportIncludes: supportIncludes,
+            resourcePlistPaths: resourcePlists,
+            symbolCacheDirectory: sdkSymbolCache,
+            bridgingHeaderPath: bridgingHeaderPath,
+            headerSearchPaths: headerSearchPaths
+        )
+        autoObjCMaps[product.id] = generated
+        log("auto ObjC rename (\(product.id)): \(generated.count) symbol(s) -> obfuscation/\(product.id)-objc-map.json")
+        return generated
     }
 
     // MARK: Swift modules a project carries
@@ -387,9 +556,12 @@ public final class BuildPipeline: @unchecked Sendable {
                 throw BuildFailure("swift module \(module.name): the sources match no file")
             }
             let object = directory + "/\(module.name).o"
+            let irFile = directory + "/\(module.name).ll"
             let moduleFile = directory + "/\(module.name).swiftmodule"
+
             var argv = [
-                "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo", "-c", "-parse-as-library",
+                "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo",
+                rewritesIR ? "-emit-ir" : "-c", "-parse-as-library",
                 "-module-name", module.name,
             ] + swiftToolFlags
             argv.append(configuration.optimization == "0" ? "-Onone" : "-O")
@@ -410,9 +582,17 @@ public final class BuildPipeline: @unchecked Sendable {
                 // when imported here and when compiled in a native product.
                 argv += importerDefines.flatMap { ["-Xcc", "-D\($0.0)=\($0.1)"] }
             }
+            argv += try swiftObfuscationFlags()
             argv += ["-emit-module", "-emit-module-path", moduleFile]
-            argv += sources.map(\.relative)
-            argv += ["-o", object]
+            let staged = try stageSwiftSources(
+                sources.map { (full: $0.path, relative: $0.relative) },
+                into: "modules/\(arch.rawValue)/\(module.name)"
+            )
+            if staged.encrypted {
+                argv += ["-debug-prefix-map", "\(work.path)=."]
+            }
+            argv += staged.paths
+            argv += ["-o", rewritesIR ? irFile : object]
 
             let unit = BuildCache.Unit(kind: .swiftModule, name: module.name, arch: arch.rawValue)
             let outputs = [
@@ -427,13 +607,31 @@ public final class BuildPipeline: @unchecked Sendable {
                 dependencies: keys
             )
             let key = cache.key(unit, members)
-            if cache.restore(unit, key: key, outputs: outputs) {
+            let canReuseModule = !staged.encrypted && !rewritesIR
+            if canReuseModule, cache.restore(unit, key: key, outputs: outputs) {
                 log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) — reused")
             } else {
                 let started = Date()
                 try execute(tool("swiftc"), argv, label: "swiftc")
-                log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) in \(seconds(started))")
-                cache.store(unit, key: key, outputs: outputs, members: members)
+                if rewritesIR {
+                    let report = try ObfuscationSupport.rewriteLLVMIR(
+                        at: irFile,
+                        encryptStrings: obfuscation?.stringEncryption == true,
+                        options: irControlFlow
+                    )
+                    let irLevel = ["0", "1", "2", "3", "s", "z"].contains(configuration.optimization) ? configuration.optimization : "2"
+                    try execute(
+                        tool("clang"),
+                        targetFlags(arch) + ["-O\(irLevel)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
+                        label: "clang"
+                    )
+                    log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
+                } else {
+                    log("swift module \(module.name): \(sources.count) source(s), \(arch.rawValue) in \(seconds(started))")
+                }
+                if canReuseModule {
+                    cache.store(unit, key: key, outputs: outputs, members: members)
+                }
             }
             keys[module.name] = key
             built[module.name] = BuiltModule(include: directory, object: object)
@@ -446,15 +644,55 @@ public final class BuildPipeline: @unchecked Sendable {
     // MARK: What a compile is a function of
 
     /// The members every compile's key shares: the tools, the platform and
-    /// the optimisation, all of which change the bytes an object holds.
+    /// the optimisation, all of which change the bytes an object holds. The
+    /// configuration's obfuscation settings are here too: turning one on or
+    /// off changes what the compiler was given.
     private func commonKeyMembers(arch: Architecture) -> [(String, JSONDocument)] {
-        [
+        var members: [(String, JSONDocument)] = [
             ("toolchain", .string(inputs.toolchain.digest)),
             ("sdk", .string(inputs.sdk.digest)),
             ("target", .string(swiftTarget(arch))),
             ("optimization", .string(configuration.optimization)),
             ("debugInfo", .bool(configuration.debugInfo)),
         ]
+        if let obfuscation {
+            let clangPluginDigests = (obfuscation.clangPassPlugins ?? []).map { plugin in
+                let digest = (try? BuildCache.fileDigest(ProjectFiles.resolve(plugin, in: inputs.projectRoot))) ?? ""
+                return "\(plugin)=\(digest)"
+            }
+            let swiftPluginDigests = (obfuscation.swiftPassPlugins ?? []).map { plugin in
+                let digest = (try? BuildCache.fileDigest(ProjectFiles.resolve(plugin, in: inputs.projectRoot))) ?? ""
+                return "\(plugin)=\(digest)"
+            }
+            members.append(("obfuscation", .array([
+                .string("deadStrip=\(obfuscation.deadStrip == true)"),
+                .string("hideInlines=\(obfuscation.hideInlines == true)"),
+                .string("swiftReflection=\(obfuscation.swiftReflection?.rawValue ?? "full")"),
+                .string("stripAll=\(obfuscation.stripAll == true)"),
+                .string("cxxObfusheader=\(obfuscation.cxxObfusheader == true)"),
+                .string("stringEncryption=\(obfuscation.stringEncryption == true)"),
+                .string("bogusControlFlow=\(obfuscation.bogusControlFlow == true)"),
+                .string("instructionSubstitution=\(obfuscation.instructionSubstitution == true)"),
+                .string("objcHeaderMap=\(obfuscation.objcHeaderMap ?? "")"),
+                .string("autoObjCRename=\(obfuscation.autoObjCRename == true)"),
+                .string("objcExclude=\((obfuscation.objcExclude ?? []).joined(separator: ","))"),
+                .string("clangPassPlugins=\(clangPluginDigests.joined(separator: ","))"),
+                .string("swiftPassPlugins=\(swiftPluginDigests.joined(separator: ","))"),
+            ])))
+        }
+        return members
+    }
+
+    /// Obfuscation that draws fresh randomness on every build
+    /// (`stringEncryption`, `autoObjCRename`, the IR control flow) cannot be
+    /// reused from the compile cache: the key would be the same while the
+    /// bytes it stands for differ.
+    private var obfuscationRandomizes: Bool {
+        guard let obfuscation else { return false }
+        return obfuscation.stringEncryption == true
+            || obfuscation.autoObjCRename == true
+            || obfuscation.bogusControlFlow == true
+            || obfuscation.instructionSubstitution == true
     }
 
     /// What Swift's C++ importer is given: the standard, the headers it
@@ -655,14 +893,18 @@ public final class BuildPipeline: @unchecked Sendable {
             let swiftDirectory = directory + "/swift"
             try makeDirectory(directory)
             var list: [String] = []
+            var productSwiftHeader: String?
             // Swift emits its Objective-C interface before native compilation,
             // so .m/.mm may import <ProductName-Swift.h> without a script step.
             if plan.usesSwift {
                 try makeDirectory(swiftDirectory)
                 let object = swiftDirectory + "/\(product.name).o"
+                let irFile = swiftDirectory + "/\(product.name).ll"
                 let swiftHeader = swiftDirectory + "/\(product.name)-Swift.h"
+                productSwiftHeader = swiftHeader
                 var argv = [
-                    "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo", "-c", "-module-name", product.name,
+                    "-sdk", inputs.sdk.path, "-target", swiftTarget(arch), "-wmo",
+                    rewritesIR ? "-emit-ir" : "-c", "-module-name", product.name,
                 ] + swiftToolFlags
                 if plan.parsesSwiftAsLibrary(type: product.type) {
                     argv.append("-parse-as-library")
@@ -689,9 +931,19 @@ public final class BuildPipeline: @unchecked Sendable {
                 }
                 argv += try builtModules(of: product, for: arch).flatMap { ["-I", $0.include] }
                 argv += configuration.swiftFlags ?? []
+                argv += try swiftObfuscationFlags()
                 argv += flags
-                argv += plan.swift.map(\.path)
-                argv += ["-o", object]
+                let stagedSwift = try stageSwiftSources(
+                    try plan.swift.map { source in
+                        (full: try ProjectFiles.resolve(source.path, in: inputs.projectRoot), relative: source.path)
+                    },
+                    into: "\(product.id)/\(arch.rawValue)"
+                )
+                if stagedSwift.encrypted {
+                    argv += ["-debug-prefix-map", "\(work.path)=."]
+                }
+                argv += stagedSwift.paths
+                argv += ["-o", rewritesIR ? irFile : object]
 
                 let unit = BuildCache.Unit(kind: .swiftProduct, name: product.id, arch: arch.rawValue)
                 var outputs = [BuildCache.Output(name: "\(product.name).o", destination: object)]
@@ -709,20 +961,47 @@ public final class BuildPipeline: @unchecked Sendable {
                     flags: flags
                 )
                 let key = cache.key(unit, members)
-                if cache.restore(unit, key: key, outputs: outputs) {
+                let canReuseSwift = !stagedSwift.encrypted && !rewritesIR
+                if canReuseSwift, cache.restore(unit, key: key, outputs: outputs) {
                     log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) — reused")
                 } else {
                     let started = Date()
                     try execute(tool("swiftc"), argv, label: "swiftc")
-                    log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) in \(seconds(started))")
-                    cache.store(unit, key: key, outputs: outputs, members: members)
+                    if rewritesIR {
+                        let report = try ObfuscationSupport.rewriteLLVMIR(
+                        at: irFile,
+                        encryptStrings: obfuscation?.stringEncryption == true,
+                        options: irControlFlow
+                    )
+                        let irLevel = ["0", "1", "2", "3", "s", "z"].contains(configuration.optimization) ? configuration.optimization : "2"
+                        try execute(
+                            tool("clang"),
+                            targetFlags(arch) + ["-O\(irLevel)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
+                            label: "clang"
+                        )
+                        log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
+                    } else {
+                        log("swift \(product.name): \(plan.swift.count) source(s), \(arch.rawValue) in \(seconds(started))")
+                    }
+                    if canReuseSwift {
+                        cache.store(unit, key: key, outputs: outputs, members: members)
+                    }
                 }
                 list.append(object)
             }
+            _ = try autoObjCMap(
+                for: product,
+                plan: plan,
+                swiftHeaderPath: productSwiftHeader,
+                bridgingHeaderPath: bridge,
+                headerSearchPaths: includes,
+                supportIncludes: support.includes
+            )
             for source in plan.clang {
                 // Preserve the relative directory: a/b.c and a__b.c must not
                 // overwrite each other, nor collide with the Swift object.
                 let object = directory + "/clang/" + source.path + ".o"
+                let irFile = directory + "/clang/" + source.path + ".ll"
                 try makeDirectory(URL(fileURLWithPath: object).deletingLastPathComponent().path)
                 var argv = targetFlags(arch)
                 argv += [
@@ -746,6 +1025,11 @@ public final class BuildPipeline: @unchecked Sendable {
                 if source.language.isCXX {
                     if let standard = interop.enabled ? interop.standard : product.cxxStandard {
                         argv.append("-std=" + standard)
+                    } else if obfuscation?.cxxObfusheader == true,
+                              !(configuration.cxxFlags ?? []).contains(where: { $0.hasPrefix("-std=") })
+                    {
+                        // obfusheader.h needs C++14 or newer; Apple Clang defaults older when -std= is omitted.
+                        argv.append("-std=c++17")
                     }
                     if interop.enabled {
                         argv += try interop.headerSearchPaths.map {
@@ -755,7 +1039,28 @@ public final class BuildPipeline: @unchecked Sendable {
                     argv += configuration.cxxFlags ?? []
                 }
                 argv += flags
-                argv += ["-x", ProductSourcePlan.clangLanguage(source.language), "-c", source.path, "-o", object]
+                argv += try clangObfuscationFlags(for: product, source: source)
+                let stagedClang = try stageClangSource(source, product: product, arch: arch)
+                if stagedClang.staged {
+                    let originalDirectory = (source.path as NSString).deletingLastPathComponent
+                    if !originalDirectory.isEmpty {
+                        let resolvedDir = (try? ProjectFiles.resolve(originalDirectory, in: inputs.projectRoot)) ?? originalDirectory
+                        argv += ["-iquote", resolvedDir]
+                    }
+                    argv += ["-iquote", stagedRoot(for: product, arch: arch)]
+                    argv += ["-ffile-prefix-map=\(work.path)=."]
+                }
+                if rewritesIR {
+                    argv += [
+                        "-x", ProductSourcePlan.clangLanguage(source.language),
+                        "-S", "-emit-llvm", stagedClang.path, "-o", irFile,
+                    ]
+                } else {
+                    argv += [
+                        "-x", ProductSourcePlan.clangLanguage(source.language),
+                        "-c", stagedClang.path, "-o", object,
+                    ]
+                }
 
                 let unit = BuildCache.Unit(
                     kind: .clangObject,
@@ -780,13 +1085,30 @@ public final class BuildPipeline: @unchecked Sendable {
                     flags: flags
                 )
                 let key = cache.key(unit, members)
-                if cache.restore(unit, key: key, outputs: outputs) {
+                let canReuse = !stagedClang.staged && !obfuscationRandomizes
+                if canReuse, cache.restore(unit, key: key, outputs: outputs) {
                     log("clang \(source.path): \(arch.rawValue) — reused")
                 } else {
                     let started = Date()
                     try execute(tool("clang"), argv, label: "clang")
-                    log("clang \(source.path): \(arch.rawValue) in \(seconds(started))")
-                    cache.store(unit, key: key, outputs: outputs, members: members)
+                    if rewritesIR {
+                        let report = try ObfuscationSupport.rewriteLLVMIR(
+                        at: irFile,
+                        encryptStrings: obfuscation?.stringEncryption == true,
+                        options: irControlFlow
+                    )
+                        try execute(
+                            tool("clang"),
+                            targetFlags(arch) + ["-O\(configuration.optimization)", "-Wno-override-module"] + irRecompileFlags + ["-c", irFile, "-o", object],
+                            label: "clang"
+                        )
+                        log("clang \(source.path): \(arch.rawValue) (\(irSummary(report))) in \(seconds(started))")
+                    } else {
+                        log("clang \(source.path): \(arch.rawValue) in \(seconds(started))")
+                    }
+                    if canReuse {
+                        cache.store(unit, key: key, outputs: outputs, members: members)
+                    }
                 }
                 list.append(object)
             }
@@ -794,6 +1116,75 @@ public final class BuildPipeline: @unchecked Sendable {
         }
         sourcePlans[product.id] = plan
         objects[product.id] = produced
+    }
+
+    private func stagedRoot(for product: ProjectDocument.Product, arch: Architecture) -> String {
+        work.appendingPathComponent("staged/\(product.id)/\(arch.rawValue)").path
+    }
+
+    /// The flags one clang source gets from the configuration's obfuscation
+    /// settings. C++-only flags never reach a C or Objective-C file.
+    private func clangObfuscationFlags(
+        for product: ProjectDocument.Product,
+        source: ProductSourcePlan.Source
+    ) throws -> [String] {
+        var out: [String] = []
+        if let obfuscation {
+            if source.language.isCXX {
+                if obfuscation.cxxObfusheader == true {
+                    out += ["-I", try ensureObfusheaderInclude()]
+                }
+                if obfuscation.hideInlines == true {
+                    out.append("-fvisibility-inlines-hidden")
+                }
+            }
+            for plugin in obfuscation.clangPassPlugins ?? [] {
+                out.append("-fpass-plugin=" + (try ProjectFiles.resolve(plugin, in: inputs.projectRoot)))
+            }
+            if source.language.isObjC {
+                if let map = obfuscation.objcHeaderMap {
+                    out += ["-include", try ProjectFiles.resolve(map, in: inputs.projectRoot)]
+                }
+                if let automatic = autoObjCMaps[product.id] {
+                    out += ["-include", automatic.headerPath]
+                }
+            }
+        }
+        if obfuscation?.stringEncryption != true {
+            out.append("-DLUROS_OBF_STR(s)=s")
+            if source.language.isObjC {
+                out.append("-DLUROS_OBF_NSSTR(s)=@s")
+            }
+        }
+        return out
+    }
+
+    /// Copies one C-family source into the build's staging folder with its
+    /// `LUROS_OBF_*` literals encrypted. The original file is never touched.
+    private func stageClangSource(
+        _ source: ProductSourcePlan.Source,
+        product: ProjectDocument.Product,
+        arch: Architecture
+    ) throws -> (path: String, staged: Bool) {
+        guard obfuscation?.stringEncryption == true else { return (source.path, false) }
+        let full = try ProjectFiles.resolve(source.path, in: inputs.projectRoot)
+        guard let text = try? String(contentsOfFile: full, encoding: .utf8),
+              text.contains("LUROS_OBF_STR(") || text.contains("LUROS_OBF_NSSTR(")
+        else {
+            return (source.path, false)
+        }
+        let (rewritten, count) = try ObfuscationSupport.rewriteStrings(
+            in: text,
+            language: source.language,
+            objcARC: product.objcARC == true && source.language.isObjC,
+            filePath: source.path
+        )
+        guard count > 0 else { return (source.path, false) }
+        let target = URL(fileURLWithPath: stagedRoot(for: product, arch: arch))
+            .appendingPathComponent(source.path)
+        try makeDirectory(target.deletingLastPathComponent().path)
+        try Data(rewritten.utf8).write(to: target, options: .atomic)
+        return (target.path, true)
     }
 
     private func link(_ product: ProjectDocument.Product, flags: [String]) throws {
@@ -848,6 +1239,9 @@ public final class BuildPipeline: @unchecked Sendable {
                 argv.append("-lc++")
             }
             argv += configuration.linkFlags ?? []
+            if obfuscation?.deadStrip == true {
+                argv += usesSwift ? ["-Xlinker", "-dead_strip"] : ["-Wl,-dead_strip"]
+            }
             argv += flags
             argv += produced[arch] ?? []
             argv += try builtModules(of: product, for: arch).map(\.object)
@@ -1021,7 +1415,20 @@ public final class BuildPipeline: @unchecked Sendable {
 
     private func strip(_ product: ProjectDocument.Product, style: ProjectDocument.StripStyle) throws {
         guard let binary = merged[product.id] else { throw BuildFailure("\(product.id): strip before lipo") }
-        try execute(tool("strip"), [style == .debug ? "-S" : "-x", binary], label: "strip")
+        // `stripAll` is only for a stand-alone app or executable: a dylib, a
+        // bundle or an appex is loaded by another process, which resolves its
+        // symbols through the dynamic table plain `strip` leaves alone.
+        let stripsEverything = obfuscation?.stripAll == true
+            && (product.type == .app || product.type == .executable)
+            && style != .debug
+        var arguments: [String] = []
+        if style == .debug {
+            arguments.append("-S")
+        } else if !stripsEverything {
+            arguments.append("-x")
+        }
+        arguments.append(binary)
+        try execute(tool("strip"), arguments, label: "strip")
     }
 
     private func sign(_ product: ProjectDocument.Product) throws {

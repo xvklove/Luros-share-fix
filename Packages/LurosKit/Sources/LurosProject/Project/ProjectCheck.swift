@@ -150,6 +150,8 @@ public struct ProjectCheck: Sendable {
         // asked about.
         var compilesSwift = !(project.swiftModules ?? []).isEmpty
         var usesCXXInterop = false
+        var usesCXX = false
+        var usesObjC = false
         for (index, product) in project.products.enumerated() {
             let field = "/products/\(index)"
             var languages: Set<SourceLanguage> = []
@@ -169,6 +171,8 @@ public struct ProjectCheck: Sendable {
                         continue
                     }
                     languages.insert(language)
+                    if language.isCXX { usesCXX = true }
+                    if language.isObjC { usesObjC = true }
                 }
             }
             if languages.contains(.swift) {
@@ -455,6 +459,130 @@ public struct ProjectCheck: Sendable {
                     + "it uses an instruction its CPU lacks (FEAT_SHA3, from the A13 on); put the C++ behind a C facade",
                 field: "/products",
             )
+        }
+        // Validate per-configuration obfuscation options and tool support.
+        let hasNonStripAllProduct = project.products.contains { $0.type != .app && $0.type != .executable }
+        for (configName, configuration) in [("Debug", project.configurations.Debug), ("Release", project.configurations.Release)] {
+            guard let obf = configuration.obfuscation else { continue }
+            let baseField = "/configurations/\(configName)/obfuscation"
+            if let mapPath = obf.objcHeaderMap {
+                do {
+                    _ = try ProjectFiles.read(mapPath, in: root)
+                } catch {
+                    add(
+                        "project.file.missing",
+                        .error,
+                        String(describing: error),
+                        file: mapPath,
+                        field: "\(baseField)/objcHeaderMap",
+                        fixes: ["openProjectFile"],
+                    )
+                }
+                if !usesObjC {
+                    add(
+                        "project.obfuscation.objcHeaderMapUnused",
+                        .warning,
+                        "\(mapPath) is set as objcHeaderMap, but this project compiles no Objective-C or Objective-C++ source",
+                        file: mapPath,
+                        field: "\(baseField)/objcHeaderMap",
+                    )
+                }
+            }
+            if obf.autoObjCRename == true, !usesObjC {
+                add(
+                    "project.obfuscation.autoObjCRenameUnused",
+                    .warning,
+                    "autoObjCRename is enabled, but this project compiles no Objective-C or Objective-C++ source",
+                    field: "\(baseField)/autoObjCRename",
+                )
+            }
+            if !(obf.objcExclude ?? []).isEmpty, obf.autoObjCRename != true {
+                add(
+                    "project.obfuscation.objcExcludeUnused",
+                    .note,
+                    "objcExclude is set without autoObjCRename: true",
+                    field: "\(baseField)/objcExclude",
+                )
+            }
+            if obf.cxxObfusheader == true, !usesCXX, !usesCXXInterop {
+                add(
+                    "project.obfuscation.cxxObfusheaderUnused",
+                    .warning,
+                    "cxxObfusheader exposes obfusheader.h to C++ and Objective-C++ files (or Swift with cxxInterop), none of which this project compiles",
+                    field: "\(baseField)/cxxObfusheader",
+                )
+            } else if obf.cxxObfusheader == true {
+                for (pIndex, product) in project.products.enumerated() where product.cxxStandard == "c++11" || product.cxxStandard == "gnu++11" {
+                    add(
+                        "project.obfuscation.cxxObfusheaderStandard",
+                        .warning,
+                        "\(product.id) sets cxxStandard to \(product.cxxStandard ?? ""), while obfusheader.h requires C++14 or newer",
+                        field: "/products/\(pIndex)/cxxStandard",
+                    )
+                }
+            }
+            if let reflection = obf.swiftReflection, reflection != .full, !compilesSwift {
+                add(
+                    "project.obfuscation.swiftReflectionUnused",
+                    .warning,
+                    "swiftReflection is set to \(reflection.rawValue), but this project compiles no Swift source",
+                    field: "\(baseField)/swiftReflection",
+                )
+            }
+            if obf.stripAll == true, hasNonStripAllProduct {
+                add(
+                    "project.obfuscation.stripAllScope",
+                    .note,
+                    "stripAll applies full symbol stripping to app and executable products; dylib, bundle and appex products keep non-global (-x) stripping",
+                    field: "\(baseField)/stripAll",
+                )
+            }
+            for (pluginIndex, plugin) in (obf.clangPassPlugins ?? []).enumerated() {
+                do {
+                    _ = try ProjectFiles.read(plugin, in: root)
+                } catch {
+                    add(
+                        "project.file.missing",
+                        .error,
+                        String(describing: error),
+                        file: plugin,
+                        field: "\(baseField)/clangPassPlugins/\(pluginIndex)",
+                        fixes: ["openProjectFile"],
+                    )
+                }
+            }
+            let swiftPlugins = obf.swiftPassPlugins ?? []
+            for (pluginIndex, plugin) in swiftPlugins.enumerated() {
+                do {
+                    _ = try ProjectFiles.read(plugin, in: root)
+                } catch {
+                    add(
+                        "project.file.missing",
+                        .error,
+                        String(describing: error),
+                        file: plugin,
+                        field: "\(baseField)/swiftPassPlugins/\(pluginIndex)",
+                        fixes: ["openProjectFile"],
+                    )
+                }
+            }
+            if !swiftPlugins.isEmpty, let toolchain {
+                let swiftVersion = toolchain.swiftRequirements?.version
+                let supportsPassPlugin = if let swiftVersion {
+                    swiftVersion.compare("6.0", options: .numeric) != .orderedAscending
+                } else {
+                    toolchain.version.compare("27.0", options: .numeric) != .orderedAscending
+                }
+                if !supportsPassPlugin {
+                    add(
+                        "environment.toolchain.swiftPassPluginUnsupported",
+                        .error,
+                        "toolchain \(toolchain.id) (Command Line Tools \(toolchain.version)) cannot pass -load-pass-plugin to swiftc: Swift 6.0 or newer is required",
+                        field: "\(baseField)/swiftPassPlugins",
+                        fixes: ["repairToolchain"],
+                    )
+                }
+            }
         }
         let sdk = (try? registry.sdk(project.environment.sdk.id)) ?? nil
         if let sdk {

@@ -16,7 +16,7 @@ enum QuotaFormatting {
             return String(localized: "Unlimited")
         }
         guard let amount else {
-            return String(localized: "Unavailable")
+            return balance.isAvailable ? String(localized: "Available") : String(localized: "Unavailable")
         }
         if let currency = balance.currency, !currency.isEmpty {
             let formatter = NumberFormatter()
@@ -70,6 +70,9 @@ enum QuotaFormatting {
         if !snapshot.balances.isEmpty {
             let primary = snapshot.balances.first(where: \.isAvailable) ?? snapshot.balances[0]
             if primary.isUnlimited {
+                if let used = primary.used {
+                    return String(localized: "Used \(balanceAmountText(primary, amount: used))")
+                }
                 return String(localized: "Unlimited")
             }
             if let remaining = primary.remaining ?? primary.total {
@@ -77,6 +80,9 @@ enum QuotaFormatting {
             }
             if let used = primary.used {
                 return String(localized: "Used \(balanceAmountText(primary, amount: used))")
+            }
+            if primary.isAvailable {
+                return String(localized: "Available")
             }
         }
 
@@ -128,7 +134,8 @@ enum QuotaFormatting {
         case nil: ""
         }
         let digits = maxFractionDigits(for: balance.currency)
-        let number = decimalText(amount, maxFractionDigits: digits, minFractionDigits: digits)
+        let minDigits = balance.currency == nil ? 0 : digits
+        let number = decimalText(amount, maxFractionDigits: digits, minFractionDigits: minDigits)
         return symbol + number + (balance.currency == nil || balance.unitLabel != nil ? " " + (balance.unitLabel ?? "quota") : "")
     }
 
@@ -147,6 +154,7 @@ enum QuotaFormatting {
         switch window.id {
         case "fiveHour": return "5h"
         case "sevenDay": return "7d"
+        case "spendControl": return "Monthly"
         default: return window.label
         }
     }
@@ -156,6 +164,7 @@ enum QuotaFormatting {
         case "fiveHour": "5h"
         case "sevenDay": "7d"
         case "overage": "Overage"
+        case "spendControl": "Monthly"
         default: window.label
         }
     }

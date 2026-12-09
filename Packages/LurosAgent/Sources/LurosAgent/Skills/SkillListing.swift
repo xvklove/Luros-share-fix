@@ -13,7 +13,7 @@ public extension SkillCatalog {
                     name: skill.name,
                     description: skill.description,
                     source: skill.isUserSkill ? .user : .builtIn,
-                    body: SkillReader.bounded(Data(skill.body.utf8), SkillReader.maxBodyBytes),
+                    body: skill.body,
                     files: skill.files.keys.sorted() + (skill.directory.map(SkillReader.files(in:)) ?? []),
                     location: skill.location,
                 )

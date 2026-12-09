@@ -71,7 +71,21 @@ extension UIView {
     func puddingAnimate() {
         let generator = UIImpactFeedbackGenerator(style: .medium)
         generator.impactOccurred()
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
         transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
         doWithAnimation { self.transform = .identity }
+    }
+}
+
+/// A button whose touch hit area expands to at least Apple's 44×44 pt target
+/// when its visual frame is smaller.
+final class HitExpandedButton: UIButton {
+    @objc dynamic var minimumHitSize: CGSize = CGSize(width: 44, height: 44)
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard isEnabled, !isHidden, alpha > 0.01 else { return false }
+        let dx = min(0, (bounds.width - minimumHitSize.width) / 2)
+        let dy = min(0, (bounds.height - minimumHitSize.height) / 2)
+        return bounds.insetBy(dx: dx, dy: dy).contains(point)
     }
 }

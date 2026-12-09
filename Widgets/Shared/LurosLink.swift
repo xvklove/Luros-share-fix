@@ -23,6 +23,7 @@ import Foundation
 /// shows changes. The format is fixed — the agent writes these links too.
 enum LurosLink: Hashable, Sendable {
     case app
+    case petSettings
     case conversation(String)
     case project(String)
     /// A new General Chat, its composer holding the text, unsent.
@@ -57,6 +58,8 @@ enum LurosLink: Hashable, Sendable {
         switch components.count {
         case 0:
             self = .app
+        case 1 where components[0].lowercased() == "pet-settings":
+            self = .petSettings
         case 1 where components[0].lowercased() == "chat":
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let prompt = items.first { $0.name == "prompt" }?.value ?? ""
@@ -85,6 +88,7 @@ enum LurosLink: Hashable, Sendable {
     var url: URL {
         let path = switch self {
         case .app, .unknown: ""
+        case .petSettings: "pet-settings"
         case let .conversation(id): "conversation/" + Self.escaped(id)
         case let .project(id): "project/" + Self.escaped(id)
         case let .chat(prompt) where prompt.isEmpty: "chat"

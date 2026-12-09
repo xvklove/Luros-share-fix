@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "com.fluoxetine.luros.dev.preferences",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "kind": "preferences",
   "displayName": "Preference Bundle Development",
   "summary": "Build Settings panes with a preference bundle, a specifier plist and a PreferenceLoader entry.",
@@ -76,7 +76,7 @@
         { "path": "Resources/icon@3x.png", "format": "copy" },
         { "path": "Packaging/entry.plist", "format": "plist-xml" }
       ],
-      "digest": "sha256:c30f5b072ecd94dc8acfbd3e4f8f82df07ea6e5ce95ecdad06dc5c1adfb4f261"
+      "digest": "sha256:ffa35f40f7e633f62135fab8e1d1175b2f582b216184fee0bf63ae20505afee5"
     }
   ],
   "provenance": [

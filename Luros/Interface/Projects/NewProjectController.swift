@@ -5,10 +5,10 @@ import UIKit
 
 /// Creates a project through the same template API the agent host uses: its
 /// name first, then every template the installed extensions offer, one
-/// section per kind, the chosen one ticked. With the empty workspace ticked,
-/// a Git repository's address may go under it: the project is made empty as
-/// ever, and its first message asks the agent to import the repository and
-/// work out how it builds.
+/// section per kind, the chosen one ticked. Contextual options appear directly
+/// beneath the template they belong to: an inline `.deb` / `.ipa` segmented
+/// control under App templates, and an optional Git repository field below the
+/// Workspace section when the empty workspace is selected.
 final class NewProjectController: TableController, UITextFieldDelegate {
     /// The project made, and the message its first conversation sends, if any.
     var onCreate: ((ProjectSummary, _ firstPrompt: String?) -> Void)?
@@ -23,21 +23,20 @@ final class NewProjectController: TableController, UITextFieldDelegate {
 
     private enum Section: Hashable {
         case name
-        case format
         case kind(DevelopmentExtensionKind)
         case repository
     }
 
     private enum Row: Equatable {
         case name
-        case format(ProjectOutputFormat, selected: Bool)
+        case outputFormat(ProjectOutputFormat)
         case template(Choice, selected: Bool)
         case repository
 
         var id: String {
             switch self {
             case .name: "name"
-            case let .format(format, _): "format:" + format.rawValue
+            case .outputFormat: "outputFormat"
             case let .template(choice, _): "template:" + choice.template.id
             case .repository: "repository"
             }
@@ -64,11 +63,18 @@ final class NewProjectController: TableController, UITextFieldDelegate {
     private var outputFormat = ProjectOutputFormat.deb
     private var draft = ProjectCreationDraft()
     private var loading = false
+    private let selectionFeedback = UISelectionFeedbackGenerator()
 
     private let nameField = UITextField()
     private lazy var nameCell = Self.cell(containing: nameField)
     private let repositoryField = UITextField()
     private lazy var repositoryCell = Self.cell(containing: repositoryField)
+    private lazy var outputFormatCell = OutputFormatCell { [weak self] format in
+        guard let self, outputFormat != format else { return }
+        outputFormat = format
+        selectionFeedback.selectionChanged()
+        updateRows()
+    }
 
     private static func cell(containing field: UITextField) -> UITableViewCell {
         UITableViewCell(style: .default, reuseIdentifier: nil).then { cell in
@@ -97,10 +103,9 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             return nameCell
         case .repository:
             return repositoryCell
-        case let .format(format, selected):
-            let cell = table.dequeueReusableCell(withIdentifier: Self.templateCellID, for: indexPath)
-            configure(cell, format: format, selected: selected)
-            return cell
+        case let .outputFormat(format):
+            outputFormatCell.setFormat(format)
+            return outputFormatCell
         case let .template(choice, selected):
             let cell = table.dequeueReusableCell(withIdentifier: Self.templateCellID, for: indexPath)
             configure(cell, choice: choice, selected: selected)
@@ -151,26 +156,31 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         repositoryField.spellCheckingType = .no
         repositoryField.clearButtonMode = .whileEditing
         repositoryField.returnKeyType = .done
+        repositoryField.addTarget(self, action: #selector(repositoryChanged), for: .editingChanged)
         navigationItem.rightBarButtonItem = createButton
         dataSource.headerTitle = { section in
             switch section {
             case .name: String(localized: "Name")
-            case .format: String(localized: "Output")
             case let .kind(kind): kind.displayName
             case .repository: String(localized: "Git Repository")
             }
         }
         dataSource.footerTitle = { [weak self] section in
+            guard let self else { return nil }
             switch section {
             case .name:
-                String(localized: "Leave it empty to use the name shown for now. Your agent will name the project once it knows what you’re making.")
-            case .format:
-                self?.outputFormat == .ipa
+                return String(localized: "Leave it empty to use the name shown for now. Your agent will name the project once it knows what you’re making.")
+            case .kind(.app) where isAppTemplate:
+                return outputFormat == .ipa
                     ? String(localized: "The build makes one minimal app as an .ipa. Install it on this device, or export it in Distribute… to sign it for another.")
                     : String(localized: "The build makes a .deb your package manager installs on a jailbroken device.")
             case .repository:
-                String(localized: "Optional. Your agent imports the repository into the new project and works out how to build it.")
-            case .kind: nil
+                if let address = repositoryAddress, !Self.isImportable(address) {
+                    return String(localized: "Enter an HTTPS address, such as https://github.com/owner/repository, with no username or token in it. Save a token in Settings ▸ Git instead.")
+                }
+                return String(localized: "Optional. Your agent imports the repository into the new project and works out how to build it.")
+            case .kind:
+                return nil
             }
         }
         updateCreate()
@@ -219,23 +229,22 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         $0.accessibilityLabel = String(localized: "Creating Project…")
     })
 
-    /// The repository field shows above the workspace section while the
-    /// empty workspace is ticked.
+    /// Contextual controls appear directly beneath the template group they
+    /// belong to: the output format row inside the App section, and the
+    /// repository field right after the Workspace section.
     private func updateRows() {
         var sections: [(Section, [Row])] = [(.name, [.name])]
-        if isAppTemplate {
-            sections.append((.format, ProjectOutputFormat.allCases.map { format in
-                .format(format, selected: format == outputFormat)
-            }))
-        }
         for kind in DevelopmentExtensionKind.displayOrder {
-            let rows = choices.filter { $0.kind == kind }
+            var rows = choices.filter { $0.kind == kind }
                 .map { Row.template($0, selected: $0.template.id == selectedID) }
             guard !rows.isEmpty else { continue }
+            if kind == .app, isAppTemplate {
+                rows.append(.outputFormat(outputFormat))
+            }
+            sections.append((.kind(kind), rows))
             if kind == .workspace, importsRepository {
                 sections.append((.repository, [.repository]))
             }
-            sections.append((.kind(kind), rows))
         }
         dataSource.update(sections, reconfigure: true)
     }
@@ -289,31 +298,12 @@ final class NewProjectController: TableController, UITextFieldDelegate {
         String(localized: String.LocalizationValue(text))
     }
 
-    /// A row of the output format: what the build hands back, in the words
-    /// the agent's tool description and the project description skill use.
-    private func configure(_ cell: UITableViewCell, format: ProjectOutputFormat, selected: Bool) {
-        var content = UIListContentConfiguration.subtitleCell()
-        content.text = switch format {
-        case .deb: String(localized: ".deb Package")
-        case .ipa: String(localized: ".ipa")
-        }
-        content.secondaryText = switch format {
-        case .deb: String(localized: "A package your package manager installs on a jailbroken device.")
-        case .ipa: String(localized: "A minimal iOS app, zipped. Installs on this device, or signs for another with a certificate.")
-        }
-        content.secondaryTextProperties.color = .secondaryLabel
-        cell.contentConfiguration = content
-        cell.accessoryType = selected ? .checkmark : .none
-        // the tick is drawn; the trait says it
-        cell.isAccessibilityElement = true
-        cell.accessibilityLabel = [content.text, content.secondaryText].compactMap { $0 }.joined(separator: ", ")
-        cell.accessibilityTraits = selected ? [.button, .selected] : .button
-    }
-
     override func tableView(_: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
         switch dataSource.value(at: indexPath) {
-        case .template, .format:
-            break
+        case .template:
+            return indexPath
+        case .outputFormat:
+            return nil
         case .repository:
             repositoryField.becomeFirstResponder()
             return nil
@@ -322,17 +312,15 @@ final class NewProjectController: TableController, UITextFieldDelegate {
             nameField.becomeFirstResponder()
             return nil
         }
-        return indexPath
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         switch dataSource.value(at: indexPath) {
-        case let .format(format, _):
-            outputFormat = format
-            updateRows()
         case let .template(choice, _):
+            guard selectedID != choice.template.id else { return }
             selectedID = choice.template.id
+            selectionFeedback.selectionChanged()
             updateRows()
         default:
             break
@@ -342,6 +330,10 @@ final class NewProjectController: TableController, UITextFieldDelegate {
     @objc private func nameChanged() {
         draft.edit(nameField.text ?? "")
         updateCreate()
+    }
+
+    @objc private func repositoryChanged() {
+        updateRows()
     }
 
     private func updateCreate() {
@@ -406,6 +398,82 @@ final class NewProjectController: TableController, UITextFieldDelegate {
                 }
             } catch { presentNotice(title: "Unable to Create Project", message: error.readableMessage) }
         }
+    }
+}
+
+/// An inline segmented-control row for choosing an App template's output
+/// package format (`.deb` or `.ipa`) right beneath the App templates.
+/// Stacks vertically at accessibility text sizes so neither the label nor the
+/// segments ever clip.
+private final class OutputFormatCell: UITableViewCell {
+    private let titleLabel = UILabel().then {
+        $0.text = String(localized: "Output")
+        $0.font = .preferredFont(forTextStyle: .body)
+        $0.adjustsFontForContentSizeCategory = true
+        $0.textColor = .label
+        $0.numberOfLines = 0
+        $0.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    private let control = UISegmentedControl(items: [".deb", ".ipa"]).then {
+        $0.accessibilityLabel = String(localized: "Output")
+        $0.setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    private let stack = UIStackView().then {
+        $0.spacing = 12
+        $0.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    private let onSelect: (ProjectOutputFormat) -> Void
+    private let formats: [ProjectOutputFormat] = [.deb, .ipa]
+
+    init(onSelect: @escaping (ProjectOutputFormat) -> Void) {
+        self.onSelect = onSelect
+        super.init(style: .default, reuseIdentifier: nil)
+        selectionStyle = .none
+        isAccessibilityElement = false
+
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(control)
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
+
+        control.addAction(UIAction { [weak self] _ in
+            guard let self, formats.indices.contains(control.selectedSegmentIndex) else { return }
+            self.onSelect(formats[control.selectedSegmentIndex])
+        }, for: .valueChanged)
+        updateLayoutAxis()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("Use init(onSelect:)")
+    }
+
+    func setFormat(_ format: ProjectOutputFormat) {
+        if let index = formats.firstIndex(of: format), control.selectedSegmentIndex != index {
+            control.selectedSegmentIndex = index
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            updateLayoutAxis()
+        }
+    }
+
+    private func updateLayoutAxis() {
+        let isAccessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        stack.axis = isAccessibility ? .vertical : .horizontal
+        stack.alignment = isAccessibility ? .fill : .center
     }
 }
 

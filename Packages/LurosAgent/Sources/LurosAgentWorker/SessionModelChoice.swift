@@ -6,6 +6,7 @@ import LurosProtocol
 public actor SessionModelChoice {
     public struct Choice: Sendable, Equatable {
         public var provider: AgentProvider?
+        public var accountID: String?
         public var model: String?
         public var reasoningEffort: AgentReasoningEffort?
         public var serviceTier: AgentServiceTier?
@@ -26,6 +27,7 @@ public actor SessionModelChoice {
 
     public init(
         provider: AgentProvider? = nil,
+        accountID: String? = nil,
         model: String? = nil,
         reasoningEffort: AgentReasoningEffort? = nil,
         serviceTier: AgentServiceTier? = nil,
@@ -34,6 +36,7 @@ public actor SessionModelChoice {
     ) {
         current = Choice(
             provider: provider,
+            accountID: accountID,
             model: model,
             reasoningEffort: reasoningEffort,
             serviceTier: serviceTier,
@@ -44,6 +47,7 @@ public actor SessionModelChoice {
 
     public func set(
         provider: AgentProvider?,
+        accountID: String? = nil,
         model: String?,
         reasoningEffort: AgentReasoningEffort?,
         serviceTier: AgentServiceTier?,
@@ -52,6 +56,7 @@ public actor SessionModelChoice {
     ) {
         current = Choice(
             provider: provider,
+            accountID: accountID,
             model: model,
             reasoningEffort: reasoningEffort,
             serviceTier: serviceTier,

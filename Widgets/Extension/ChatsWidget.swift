@@ -38,11 +38,15 @@ struct ChatsProvider: TimelineProvider {
 struct ChatsWidgetView: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     let snapshot: ChatWidgetSnapshot
 
     var body: some View {
-        let theme = WidgetTheme(colorScheme)
+        // Tinted home screens and lock screen accessories draw the widget in
+        // the system's own tone: a hand-picked ink turns into however dark it
+        // happens to be, so the content asks the system instead.
+        let theme = WidgetTheme(colorScheme, tinted: renderingMode != .fullColor)
         Group {
             switch family {
             case .systemSmall:
@@ -73,10 +77,11 @@ private struct SmallChatView: View {
                     StatusDot(color: theme.color(for: chat.status))
                     Text(chat.statusLine)
                         .font(.rounded(.footnote, .semibold))
-                        .foregroundStyle(chat.status == .done ? theme.ink.opacity(0.5) : theme.color(for: chat.status))
+                        .foregroundStyle(chat.status == .done ? theme.secondaryInk : theme.color(for: chat.status))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
+                .widgetAccentable()
                 Text(verbatim: chat.title)
                     .font(.rounded(.callout, .semibold))
                     .lineLimit(2)
@@ -84,7 +89,7 @@ private struct SmallChatView: View {
                     .padding(.top, 6)
                 Text(verbatim: chat.projectName)
                     .font(.rounded(.footnote))
-                    .opacity(0.5)
+                    .foregroundStyle(theme.secondaryInk)
                     .lineLimit(1)
                     .padding(.top, 3)
             } else {
@@ -124,7 +129,7 @@ private struct EmptyChatsText: View {
                 .font(.rounded(.callout, .semibold))
             Text("No messages yet. Tap to start a chat.")
                 .font(.rounded(.footnote))
-                .opacity(0.5)
+                .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
     }

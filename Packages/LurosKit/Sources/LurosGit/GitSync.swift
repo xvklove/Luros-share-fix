@@ -1,6 +1,7 @@
 internal import GitKit
 import Darwin
 import Foundation
+import LurosProtocol
 
 /// How far the upload of a push has got.
 public struct GitPushProgress: Sendable, Equatable {
@@ -54,6 +55,26 @@ public struct GitPullResult: Sendable, Equatable {
     public var from: String?
     public var to: String
     public var upToDate: Bool
+    /// How the pull took the upstream's commits: not at all, by moving the
+    /// branch, or by a merge commit.
+    public var outcome: GitPullOutcome = .fastForward
+    /// The paths that conflict, when `outcome` is `.conflict`. The merge is
+    /// left in progress: what is checked out is not lost, and
+    /// `abortMerge` puts the branch back where it was.
+    public var conflicts: [String] = []
+}
+
+/// How a pull takes commits its branch does not have.
+public enum GitMergeStrategy: String, Sendable, Equatable {
+    /// Fast-forward only, as `git pull --ff-only` does: a branch that has
+    /// diverged fails with `notFastForward` and nothing is changed. What an
+    /// agent's pull does, so its work is never rewritten under it.
+    case fastForwardOnly
+    /// A fast-forward when one is possible, a merge commit when the branch
+    /// has diverged, and a merge left in progress when the two sides changed
+    /// the same lines. What a reader's pull does: a branch an automated
+    /// commit pushed on is not a reason to fail.
+    case reconcile
 }
 
 public struct GitPushResult: Sendable, Equatable {
@@ -269,14 +290,20 @@ public extension GitRepository {
     /// fetched, else `<remote>/<name>`. `remote` nil is the branch's own
     /// remote, else `origin`.
     ///
-    /// Only a fast-forward: a branch with commits its upstream does not have
-    /// throws `notFastForward`, and a change in the work tree or the index
-    /// the new commit would overwrite (an untracked or ignored file in the
-    /// way included) `conflict`. Either way nothing is changed but the remote-tracking
-    /// references the fetch moved.
+    /// `strategy` decides what a branch that has diverged does: `fastForwardOnly`
+    /// throws `notFastForward` and changes nothing but the remote-tracking
+    /// references the fetch moved, `reconcile` merges the upstream into the
+    /// branch (`merge(_:noFastForward:author:)`) and returns `.merged`, or
+    /// `.conflict` with the paths when the merge stops on conflicts.
+    ///
+    /// Either way a change in the work tree or the index the pull would
+    /// overwrite (an untracked or ignored file in the way included) is
+    /// `conflict` and nothing is changed.
     func pull(
         remote: String? = nil,
         credentials: GitCredentialLookup? = nil,
+        strategy: GitMergeStrategy = .fastForwardOnly,
+        author: GitSignature? = nil,
         progress: @escaping (GitCloneProgress) -> Bool = { _ in true },
     ) throws -> GitPullResult {
         guard let branch = head().branch else { throw GitError(.invalid, "HEAD is not on a branch") }
@@ -302,7 +329,7 @@ public extension GitRepository {
         let to = Self.hex(&target)
         let from = head().commit
         if from == to {
-            return GitPullResult(branch: branch, from: from, to: to, upToDate: true)
+            return GitPullResult(branch: branch, from: from, to: to, upToDate: true, outcome: .upToDate)
         }
 
         var annotated: OpaquePointer?
@@ -316,9 +343,15 @@ public extension GitRepository {
             "compare \(branch) with \(upstream)",
         )
         if analysis.rawValue & GIT_MERGE_ANALYSIS_UP_TO_DATE.rawValue != 0 {
-            return GitPullResult(branch: branch, from: from, to: from ?? to, upToDate: true)
+            return GitPullResult(branch: branch, from: from, to: from ?? to, upToDate: true, outcome: .upToDate)
         }
         let fastForward = GIT_MERGE_ANALYSIS_FASTFORWARD.rawValue | GIT_MERGE_ANALYSIS_UNBORN.rawValue
+        if analysis.rawValue & fastForward == 0, strategy == .reconcile {
+            // The branch has commits the upstream does not: joining the two
+            // is the merge the reader asked for by pulling, and its outcome
+            // is the pull's.
+            return try reconcile(branch: branch, upstream: upstream, from: from, to: to, author: author)
+        }
         guard analysis.rawValue & fastForward != 0 else {
             throw GitError(
                 .notFastForward,
@@ -346,7 +379,38 @@ public extension GitRepository {
         } else {
             try GitError.check(git_reference_create(&moved, pointer, local, &target, 0, message), "make \(branch)")
         }
-        return GitPullResult(branch: branch, from: from, to: to, upToDate: false)
+        return GitPullResult(branch: branch, from: from, to: to, upToDate: false, outcome: .fastForward)
+    }
+
+    /// The merge a `reconcile` pull makes of a branch and an upstream that
+    /// have both moved: `.merged` with the merge commit, or `.conflict` with
+    /// the paths, the merge still in progress. `author` is who the merge
+    /// commit is by — none is `invalid`, as a merge commit needs one.
+    private func reconcile(
+        branch: String,
+        upstream: String,
+        from: String?,
+        to: String,
+        author: GitSignature?,
+    ) throws -> GitPullResult {
+        let result = try merge(upstream, noFastForward: false, author: author)
+        switch result.outcome {
+        case .upToDate:
+            return GitPullResult(branch: branch, from: from, to: to, upToDate: true, outcome: .upToDate)
+        case .fastForward:
+            return GitPullResult(branch: branch, from: from, to: result.commit ?? to, upToDate: false, outcome: .fastForward)
+        case .merged:
+            return GitPullResult(branch: branch, from: from, to: result.commit ?? to, upToDate: false, outcome: .merged)
+        case .conflict:
+            return GitPullResult(
+                branch: branch,
+                from: from,
+                to: to,
+                upToDate: false,
+                outcome: .conflict,
+                conflicts: result.conflicts,
+            )
+        }
     }
 
     /// Pushes `branch` (nil: the checked-out one) to the branch of the same
@@ -559,10 +623,13 @@ final class CheckoutRecord {
     private(set) var conflicts: [String] = []
     private(set) var written: [String] = []
 
-    func run(_ body: (inout git_checkout_options) -> Int32) -> Int32 {
+    /// `strategy` is `GIT_CHECKOUT_SAFE` unless the caller means to take a
+    /// path the work tree already holds — a conflict's own side.
+    func run(strategy: UInt32? = nil, _ body: (inout git_checkout_options) -> Int32) -> Int32 {
         var options = git_checkout_options()
         git_checkout_options_init(&options, UInt32(GIT_CHECKOUT_OPTIONS_VERSION))
-        options.checkout_strategy = GIT_CHECKOUT_SAFE.rawValue | GIT_CHECKOUT_DONT_OVERWRITE_IGNORED.rawValue
+        options.checkout_strategy = strategy
+            ?? (GIT_CHECKOUT_SAFE.rawValue | GIT_CHECKOUT_DONT_OVERWRITE_IGNORED.rawValue)
         options.notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT.rawValue
         let payload = Unmanaged.passUnretained(self).toOpaque()
         options.notify_payload = payload

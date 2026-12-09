@@ -21,6 +21,9 @@ final class SidebarSearchField: UIView {
         }
     }
 
+    private let surface = UIView()
+    private var observer: NSObjectProtocol?
+
     private let field = UITextField().then {
         $0.borderStyle = .none
         $0.clearButtonMode = .never
@@ -28,10 +31,11 @@ final class SidebarSearchField: UIView {
         $0.autocorrectionType = .no
         $0.autocapitalizationType = .none
         $0.font = UIFont.preferredFont(forTextStyle: .callout)
+        $0.adjustsFontForContentSizeCategory = true
         $0.textColor = .label
     }
 
-    private lazy var clearButton = UIButton(type: .system).then {
+    private lazy var clearButton = HitExpandedButton(type: .system).then {
         $0.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
         $0.tintColor = .tertiaryLabel
         $0.accessibilityLabel = String(localized: "Clear Search")
@@ -50,11 +54,23 @@ final class SidebarSearchField: UIView {
     init(placeholder: String.LocalizationValue) {
         super.init(frame: .zero)
         field.placeholder = String(localized: placeholder)
-        let glass = GlassSurfaceView(cornerRadius: 20)
-        addSubview(glass)
-        glass.snp.makeConstraints { x in x.edges.equalToSuperview() }
+        // Stay on a semantic fill inside the sidebar's own glass layer.
+        surface.isUserInteractionEnabled = false
+        surface.layer.cornerRadius = 20
+        surface.layer.cornerCurve = .continuous
+        surface.clipsToBounds = true
+        addSubview(surface)
+        surface.snp.makeConstraints { x in x.edges.equalToSuperview() }
         // A capsule whatever it is laid out at.
         clipsToBounds = true
+        observer = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            self?.applySurfaceAppearance()
+        }
+        applySurfaceAppearance()
 
         let magnifier = UIImageView(image: UIImage(systemName: "magnifyingglass")).then {
             $0.tintColor = .secondaryLabel
@@ -76,7 +92,7 @@ final class SidebarSearchField: UIView {
         }
         field.snp.makeConstraints { x in
             x.leading.equalTo(magnifier.snp.trailing).offset(8)
-            x.top.bottom.equalToSuperview()
+            x.top.bottom.equalToSuperview().inset(8)
             x.trailing.equalTo(clearButton.snp.leading).offset(-6)
         }
         clearButton.snp.makeConstraints { x in
@@ -84,7 +100,7 @@ final class SidebarSearchField: UIView {
             x.centerY.equalToSuperview()
             x.size.equalTo(28)
         }
-        snp.makeConstraints { x in x.height.equalTo(40) }
+        snp.makeConstraints { x in x.height.greaterThanOrEqualTo(44) }
 
         field.addAction(
             UIAction { [weak self] _ in
@@ -97,6 +113,30 @@ final class SidebarSearchField: UIView {
         field.delegate = self
         // The capsule is one control to VoiceOver, not a box around one.
         isAccessibilityElement = false
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        surface.layer.cornerRadius = min(22, bounds.height / 2)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        applySurfaceAppearance()
+    }
+
+    @objc private dynamic func applySurfaceAppearance() {
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        let highContrast = traitCollection.accessibilityContrast == .high
+        surface.backgroundColor = reduceTransparency ? .secondarySystemGroupedBackground : .secondarySystemFill
+        surface.layer.borderWidth = (reduceTransparency || highContrast)
+            ? Hairline.length(for: self)
+            : 0
+        surface.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
     }
 
     @available(*, unavailable)

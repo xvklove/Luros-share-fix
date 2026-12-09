@@ -223,6 +223,7 @@ final class GitHubSkillsController: TableController, UITextFieldDelegate {
             var content = cell.defaultContentConfiguration()
             content.text = String(localized: "Find Skills")
             content.textProperties.color = enabled ? .tintColor : .tertiaryLabel
+            content.leadingGlyph(.search)
             cell.contentConfiguration = content
             cell.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
         case let .skill(candidate, ticked):
@@ -297,8 +298,6 @@ final class GitHubSkillsController: TableController, UITextFieldDelegate {
             String(localized: "“\(candidate.name)” is not a name Luros can use. A name has up to 64 lowercase letters, digits and single hyphens.")
         case .noDescription?:
             String(localized: "Its SKILL.md has no one-line description, which chats need to know when to use it.")
-        case .longDescription?:
-            String(localized: "Its description is longer than 1,024 characters.")
         case .userInvokedOnly?:
             String(localized: "It runs only when typed as a command, which Luros’s chats do not support.")
         case .builtIn?:

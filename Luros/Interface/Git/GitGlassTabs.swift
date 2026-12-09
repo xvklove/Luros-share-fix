@@ -14,16 +14,12 @@ final class GitGlassTabs: UIView {
 
     private let glass = UIVisualEffectView()
     private let control: UISegmentedControl
+    private var observer: NSObjectProtocol?
 
     init(titles: [String]) {
         control = UISegmentedControl(items: titles)
         super.init(frame: .zero)
 
-        if #available(iOS 26.0, *) {
-            glass.effect = UIGlassEffect(style: .regular)
-        } else {
-            glass.effect = UIBlurEffect(style: .systemThickMaterial)
-        }
         glass.layer.cornerRadius = 23
         glass.layer.cornerCurve = .continuous
         glass.clipsToBounds = true
@@ -39,6 +35,45 @@ final class GitGlassTabs: UIView {
         glass.contentView.addSubview(control)
         control.snp.makeConstraints { make in
             make.edges.equalToSuperview().inset(UIEdgeInsets(top: 7, left: 7, bottom: 7, right: 7))
+        }
+
+        observer = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            self?.applySurfaceAppearance()
+        }
+        applySurfaceAppearance()
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        applySurfaceAppearance()
+    }
+
+    @objc private dynamic func applySurfaceAppearance() {
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        let highContrast = traitCollection.accessibilityContrast == .high
+        let pixel = Hairline.length(for: self)
+        if reduceTransparency {
+            glass.effect = nil
+            glass.backgroundColor = .secondarySystemGroupedBackground
+            glass.layer.borderWidth = pixel
+            glass.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        } else {
+            glass.backgroundColor = .clear
+            glass.layer.borderWidth = highContrast ? pixel : 0
+            glass.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+            if #available(iOS 26.0, *) {
+                glass.effect = UIGlassEffect(style: .regular)
+            } else {
+                glass.effect = UIBlurEffect(style: .systemThickMaterial)
+            }
         }
     }
 

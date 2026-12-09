@@ -48,7 +48,7 @@
         { "path": "Resources/Info.plist", "format": "plist-xml" },
         { "path": "Packaging/App.entitlements", "format": "plist-xml" }
       ],
-      "digest": "sha256:62539e4d0ff28d1b6c29ea4fc6ae311f742fca56983bddcd5509241ae8382728"
+      "digest": "sha256:4fd4a2dc325d758e102457068da8d6f9a1027b04d63c46d707b73748f0b5761b"
     },
     {
       "id": "uikit-swift",
@@ -72,7 +72,7 @@
         { "path": "Resources/Info.plist", "format": "plist-xml" },
         { "path": "Packaging/App.entitlements", "format": "plist-xml" }
       ],
-      "digest": "sha256:536f31bbf6d73d4e4c8b6c9e5cfad331381c2ef7ce3e232e0127c2c7900f702f"
+      "digest": "sha256:bfa3b8ec103ebc1028a75459d9520042a17aa3b6176568112c996318af80e6f9"
     }
   ],
   "provenance": [
@@ -83,7 +83,7 @@
       "commit": "0aac1f88779f86e4288cd99fd6e330ce4df56d3f",
       "paths": ["template/App/main.swift", "template/App/SceneRestorationReset.swift", "template/App/RootViewController.swift", "template/Packaging/APP.entitlements", "template/Packaging/DEBIAN/control", "template/APP.xcodeproj/project.pbxproj"],
       "adaptations": [
-        "Kept: the manual main that deletes this bundle's .savedState before UIApplicationMain, the first screen's layout, the GPU IOKit user-client list with its reason, platform-application and no-sandbox. Registration is Luros's bundled icli, not a template dependency.",
+        "Kept: the manual main that deletes this bundle's .savedState before UIApplicationMain, the first screen's layout, the GPU IOKit user-client list with its reason, and platform-application. Dropped from upstream: no-sandbox, which stops an in-process WKWebView from starting its content process (`xpc_error=[159]`, a blank page in every app built from this template). Registration is Luros's bundled icli, not a template dependency.",
         "Changed: SceneRestorationReset is folded into main.swift; the Info.plist keys the Xcode project generated (INFOPLIST_KEY_*) are written out in Resources/Info.plist; the scene delegate gets a fixed Objective-C name because there is no Xcode module prefix.",
         "Added: package.icon, this extension's icon on Luros's Pages, written as the control's Icon so a package manager shows it beside the package; it is not the app's own icon.",
         "Dropped: the daemon, the XPC client and its entitlements, the App Group, the storage entitlements, ExecutableWatch, QuietExit, the string catalogue and the Xcode project (luros-build has no Xcode)."

@@ -128,22 +128,10 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
         Task { @MainActor [self] in
             for url in urls {
                 do {
-                    let attachment = try await Task.detached(priority: .userInitiated) {
-                        let scoped = url.startAccessingSecurityScopedResource()
-                        defer {
-                            if scoped {
-                                url.stopAccessingSecurityScopedResource()
-                            }
-                        }
-                        var coordinationError: NSError?
-                        var result: Result<ComposerAttachment, Error>?
-                        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { local in
-                            result = Result { try Self.readAttachment(at: local, name: url.lastPathComponent) }
-                        }
-                        if let coordinationError { throw coordinationError }
-                        guard let result else { throw CocoaError(.fileReadUnknown) }
-                        return try result.get()
-                    }.value
+                    let name = url.lastPathComponent
+                    let attachment = try await SecurityScopedFileReader.coordinateRead(at: url) { local in
+                        try Self.readAttachment(at: local, name: name)
+                    }
                     receive(attachment)
                 } catch {
                     presenter?.presentNotice(title: "Unable to Import File", message: error.readableMessage)
@@ -328,6 +316,49 @@ extension ComposerAttachment {
             catch { try FileManager.default.copyItem(at: fileURL, to: url) }
         } else {
             try data.write(to: url, options: .atomic)
+        }
+    }
+}
+
+/// Reads the original security-scoped URL through the file provider off the main thread.
+enum SecurityScopedFileReader {
+    // The reader uses its coordinator on one thread. Only cancel() is called
+    // from another thread, as supported by NSFileCoordinator.
+    private final class ReadCoordination: @unchecked Sendable {
+        let coordinator = NSFileCoordinator()
+    }
+
+    static func coordinateRead<T: Sendable>(
+        at url: URL,
+        _ body: @escaping @Sendable (URL) throws -> T,
+    ) async throws -> T {
+        let coordination = ReadCoordination()
+        let read = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer {
+                if scoped {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            var coordinationError: NSError?
+            var result: Result<T, Error>?
+            coordination.coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { local in
+                result = Result {
+                    try Task.checkCancellation()
+                    return try body(local)
+                }
+            }
+            try Task.checkCancellation()
+            if let coordinationError { throw coordinationError }
+            guard let result else { throw CocoaError(.fileReadUnknown) }
+            return try result.get()
+        }
+        return try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: {
+            read.cancel()
+            coordination.coordinator.cancel()
         }
     }
 }

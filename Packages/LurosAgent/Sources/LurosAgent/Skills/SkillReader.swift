@@ -5,7 +5,6 @@ import KWWKAI
 /// when a task calls for them. The catalogue is loaded again on each call,
 /// so a skill added or edited during a session is the one read.
 struct SkillReader {
-    static let maxBodyBytes = 64 * 1024
     static let maxFileBytes = 256 * 1024
     static let maxListedFiles = 100
 
@@ -30,7 +29,7 @@ struct SkillReader {
             }
             return try readFile(file, in: directory)
         }
-        var text = Self.bounded(Data(skill.body.utf8), Self.maxBodyBytes)
+        var text = skill.body
         let files = skill.files.keys.sorted() + (skill.directory.map(Self.files(in:)) ?? [])
         if !files.isEmpty {
             text += "\n\nFiles in this skill's folder (luros_skill_read with file): " + files.joined(separator: ", ")

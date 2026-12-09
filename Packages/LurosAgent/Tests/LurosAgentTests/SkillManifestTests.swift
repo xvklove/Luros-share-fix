@@ -58,9 +58,10 @@ struct SkillManifestTests {
             let name = manifest.name(inFolderNamed: folder)
             let nameDiagnosed = loaded.diagnostics.contains { $0.path.hasSuffix("/\(folder)/SKILL.md") && $0.message.hasPrefix("name ") }
             #expect(nameDiagnosed == (SkillManifest.nameProblem(name) != nil || name != folder), "\(folder): kwwk's name rules")
-            let tooLong = loaded.diagnostics.contains { $0.path.hasSuffix("/\(folder)/SKILL.md") && $0.message.hasPrefix("description exceeds") }
-            #expect(tooLong == ((manifest.description?.count ?? 0) > SkillManifest.maximumDescriptionLength), "\(folder): kwwk's description bound")
         }
+        let catalog = SkillCatalog.load(userDirectory: root)
+        #expect(!catalog.diagnostics.contains { $0.message.hasPrefix("description exceeds") }, "description length is unbounded")
+        #expect(catalog.skills.contains { $0.name == "long" && $0.description.count == 1030 }, "a long description is offered whole")
         #expect(try SkillManifest(#require(Self.cases.first { $0.folder == "folded" }?.text)).describesInBlock)
         #expect(try !SkillManifest(#require(Self.cases.first { $0.folder == "plain" }?.text)).describesInBlock)
     }

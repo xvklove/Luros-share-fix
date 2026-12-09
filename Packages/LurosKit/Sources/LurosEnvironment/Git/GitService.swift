@@ -267,6 +267,10 @@ public struct GitService: Sendable {
         let branch: String?
         /// A forced push's: what it may overwrite, and with what.
         var lease: GitLease?
+        /// A pull's: how it takes a branch that has diverged, and who a
+        /// merge commit it makes is by.
+        var strategy: GitPullStrategy = .fastForwardOnly
+        var author: GitSignature?
     }
 
     /// Validates a fetch before the task is accepted: a branch to compare
@@ -293,7 +297,14 @@ public struct GitService: Sendable {
             throw LurosError(.badRequest, "The repository is not on a branch. Switch to a branch and try again.")
         }
         let remote = request.remote ?? repository.localConfigValue("branch.\(branch).remote") ?? "origin"
-        return try remoteTarget(repository, remote: remote, branch: branch)
+        var target = try remoteTarget(repository, remote: remote, branch: branch)
+        target.strategy = request.strategy == .reconcile ? GitPullStrategy.reconcile : .fastForwardOnly
+        if target.strategy == .reconcile {
+            // A merge commit is by someone: the author is read here, so a
+            // repository without one is told before the task is accepted.
+            target.author = try author(name: nil, email: nil, repository: repository)
+        }
+        return target
     }
 
     /// Validates a push before the task is accepted. With a URL, the remote
@@ -405,14 +416,18 @@ public struct GitService: Sendable {
         return .object(payload)
     }
 
-    /// `progress` while it fetches, then `{branch, from, to, upToDate}`;
-    /// `from` is absent for a branch that had no commit.
+    /// `progress` while it fetches, then `{branch, from, to, upToDate,
+    /// outcome, conflicts?}`; `from` is absent for a branch that had no
+    /// commit. A reconcile pull that stops on conflicts ends `conflict` with
+    /// reason `mergeConflicts` after this event, with the paths in it.
     public func pull(_ target: RemoteTarget, reporter: TaskReporter) throws -> JSONValue {
         reporter.stage("fetching")
         let result = try mapped {
             try target.repository.pull(
                 remote: target.remote,
                 credentials: credentialLookup,
+                strategy: target.strategy == .reconcile ? .reconcile : .fastForwardOnly,
+                author: target.author,
                 progress: Self.fetchProgress(reporter),
             )
         }
@@ -420,9 +435,13 @@ public struct GitService: Sendable {
             "branch": .string(result.branch),
             "to": .string(result.to),
             "upToDate": .bool(result.upToDate),
+            "outcome": .string(result.outcome.rawValue),
         ]
         if let from = result.from {
             payload["from"] = .string(from)
+        }
+        if !result.conflicts.isEmpty {
+            payload["conflicts"] = .array(result.conflicts.map { .string($0) })
         }
         return .object(payload)
     }

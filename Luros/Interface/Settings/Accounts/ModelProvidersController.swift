@@ -1,3 +1,4 @@
+import AlertController
 import LurosProtocol
 import SPIndicator
 import Then
@@ -89,12 +90,19 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         loader?.cancel()
         quotaLoader?.cancel()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(luros_accountNamesChanged),
+            name: .accountNamesChanged,
+            object: nil,
+        )
         title = String(localized: "Model Providers")
         navigationItem.backButtonDisplayMode = .minimal
         navigationItem.rightBarButtonItem = UIBarButtonItem(
@@ -249,6 +257,8 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
                     $0.provider.displayName.localizedStandardContains(query)
                         // an endpoint is found by the host it was signed in to as well
                         || ($0.account ?? "").localizedStandardContains(query)
+                        || (AccountNames.customName(for: $0.provider, storeID: $0.storeID) ?? "")
+                            .localizedStandardContains(query)
                 }
             let groups: [(Group, [AgentAccount])] = [
                 (.signedIn, shown.filter(\.signedIn)),
@@ -315,7 +325,7 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
             content = .cell()
             cell.accessoryType = .disclosureIndicator
         }
-        content.text = account.provider.displayName
+        content.text = account.signedIn ? AccountNames.title(for: account) : account.provider.displayName
         content.textProperties.numberOfLines = 1
         content.image = account.provider.icon
         content.imageProperties.maximumSize = CGSize(width: 29, height: 29)
@@ -324,15 +334,36 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
         return cell
     }
 
+    @objc private dynamic func luros_accountNamesChanged() {
+        regroup()
+    }
+
     /// Who is signed in, expiry if any, and concise quota summary.
     private static func signedInLine(_ account: AgentAccount, quota: AgentQuotaSnapshot?) -> String {
-        let name = account.account ?? String(localized: "Signed In")
-        var line = name
+        let hasCustomName = AccountNames.customName(for: account.provider, storeID: account.storeID) != nil
+        let defaultName: String
+        if let accountLabel = account.account, !accountLabel.isEmpty {
+            defaultName = accountLabel
+        } else if let number = account.storeID.flatMap(AgentAccountID.number(of:)) {
+            defaultName = String(localized: "Account \(number)")
+        } else {
+            defaultName = String(localized: "Signed In")
+        }
+        var line: String
+        if hasCustomName {
+            if let accountLabel = account.account, !accountLabel.isEmpty {
+                line = "\(account.provider.displayName) · \(accountLabel)"
+            } else {
+                line = account.provider.displayName
+            }
+        } else {
+            line = defaultName
+        }
         if let expiresAt = account.expiresAt {
             let date = expiresAt.formatted(date: .abbreviated, time: .shortened)
             line = expiresAt < Date()
-                ? String(localized: "\(name), expired \(date)")
-                : String(localized: "\(name), until \(date)")
+                ? String(localized: "\(line), expired \(date)")
+                : String(localized: "\(line), until \(date)")
         }
         if let quota, let summary = QuotaFormatting.summaryText(for: quota), !summary.isEmpty {
             return "\(line) · \(summary)"
@@ -360,6 +391,12 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
                 image: UIImage(systemName: "chart.bar"),
             ) { [weak self] _ in
                 self?.openQuotaDetail(account)
+            },
+            UIAction(
+                title: String(localized: "Rename Account"),
+                image: UIImage(systemName: "tag"),
+            ) { [weak self] _ in
+                self?.renameAccount(account)
             },
             UIAction(
                 title: String(localized: "Edit"),
@@ -466,9 +503,24 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
 
     /// An OpenAI-compatible endpoint is named by its host: there can be
     /// several, all with the provider's one name.
+    private func renameAccount(_ account: AgentAccount) {
+        let alert = AlertInputViewController(
+            title: "Rename Account",
+            message: "Enter a custom name for this account, or leave it empty to use the default name.",
+            placeholder: "Account Name",
+            text: AccountNames.customName(for: account.provider, storeID: account.storeID) ?? "",
+            doneButtonText: "Rename",
+        ) { [weak self] name in
+            AccountNames.save(name, for: account.provider, storeID: account.storeID)
+            self?.regroup()
+        }
+        present(alert, animated: true)
+    }
+
     private func confirmSignOut(_ account: AgentAccount) {
         let provider = account.provider
-        let name = provider.kind == .openAICompatible ? account.account ?? provider.displayName : provider.displayName
+        let name = AccountNames.customName(for: provider, storeID: account.storeID)
+            ?? (provider.kind == .openAICompatible ? account.account ?? provider.displayName : provider.displayName)
         presentConfirmation(
             title: "Sign Out of \(name)?",
             message: "Agent sessions that use it stop working until you sign in again.",
@@ -483,7 +535,8 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
         Task { [weak self] in
             do {
                 try await LurosService.app.agentSignOut(provider: provider, accountID: accountID)
-                EnabledModels.remove(for: provider)
+                EnabledModels.remove(for: provider, storeID: accountID)
+                AccountNames.remove(for: provider, storeID: accountID)
                 self?.load()
             } catch {
                 self?.presentNotice(title: "Unable to Sign Out", message: error.readableMessage)

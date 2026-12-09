@@ -119,16 +119,18 @@ extension BuiltInSkills {
           decide, in every mode; then tell them the `luros-backup/…` branch
           that keeps it. Never use it to resolve a conflict or get past a
           refused pull or push on your own: say what is in the way and ask.
-        - From any other chat, a repository goes into a new workspace, whatever
+        - From General Chat, a repository goes into a new workspace, whatever
           it holds: `luros_project_create` with
           `com.fluoxetine.luros.workspace/empty`, then `luros_conversation_create`
           with `project` set to the new workspace — its projectID (or folder
           name) from `luros_project_create`'s answer — and the URL and branch
-          in its prompt; that conversation runs `git_clone`. `project` is
-          required here: without it the conversation opens in this chat's own
-          project, which cannot take the repository, and a conversation
-          cannot be moved to another project; the answer names the project
-          it opened in. New Project does the same with a repository address.
+          in its prompt; that conversation runs `git_clone`. A project's chat
+          cannot open one in another project: make the workspace, then tell
+          the user to open its chat and clone there. `project` on
+          `luros_conversation_create` is General Chat's alone; without it the
+          conversation opens in this chat's own project, which cannot take
+          the repository, and a conversation cannot be moved to another
+          project. New Project does the same with a repository address.
         - Push only when asked: `git_status` and `git_diff` first, then
           `git_push` to the branch it is on. A rejected push is `git_fetch`
           and `git_pull`, then the push again; a branch that has diverged is

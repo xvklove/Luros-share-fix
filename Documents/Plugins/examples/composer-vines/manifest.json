@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "community.composer-vines",
+  "name": "Composer Vines",
+  "version": "1.0.0",
+  "author": "Luros",
+  "description": "Grows a decorative vine around the chat composer using the native capability.",
+  "main": "backend.js",
+  "capabilities": ["native"]
+}

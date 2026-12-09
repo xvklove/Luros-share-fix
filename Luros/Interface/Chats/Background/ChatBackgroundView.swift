@@ -86,6 +86,22 @@ final class ChatBackgroundView: UIView {
         return loaded
     }
 
+    /// `color` laid over `ground` at `opacity`, as the picture is laid over
+    /// the page: what the reader sees wherever the two meet, so a bar frosted
+    /// with a picture's colour thins at the same rate the picture does.
+    static func over(_ color: UIColor, on ground: UIColor, opacity: CGFloat) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        var gr: CGFloat = 0, gg: CGFloat = 0, gb: CGFloat = 0, ga: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        ground.getRed(&gr, green: &gg, blue: &gb, alpha: &ga)
+        return UIColor(
+            red: r * opacity + gr * (1 - opacity),
+            green: g * opacity + gg * (1 - opacity),
+            blue: b * opacity + gb * (1 - opacity),
+            alpha: 1,
+        )
+    }
+
     /// A small picture of a paper, as a settings row shows it.
     static func preview(_ paper: ChatBackground.Paper, size: CGSize, traits: UITraitCollection? = nil) -> UIImage {
         let view = PaperBackgroundView(frame: CGRect(origin: .zero, size: size))

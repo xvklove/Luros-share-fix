@@ -192,7 +192,7 @@ struct EnvironmentBackendTests {
     }
 
     @Test
-    func `another project is opened, listed and read by its id, resolved from its folder`() async throws {
+    func `another project is listed and read by its id but never opened from here, resolved from its folder`() async throws {
         let fixture = try Fixture()
         let far = fixture.projectURL.deletingLastPathComponent().appendingPathComponent("Far", isDirectory: true)
         try FileManager.default.createDirectory(at: far, withIntermediateDirectories: true)
@@ -203,12 +203,14 @@ struct EnvironmentBackendTests {
         await #expect(throws: ConversationToolFailure.self) { _ = try await fixture.backend.resolveProject("../Far") }
         await #expect(throws: ConversationToolFailure.self) { _ = try await fixture.backend.resolveProject("Nowhere") }
 
-        fixture.host.on(.agentOpen, reply: AgentOpenResponse(sessionID: "child", task: TaskHandle(taskID: TaskID("t"), kind: .agent)))
-        let opened = try await fixture.backend.conversationCreate(ConversationCreateToolRequest(context: fixture.context(), prompt: "Build it", target: byName))
-        let open = try #require(fixture.host.requests(AgentOpenRequest.self).first)
-        #expect(open.projectID == "far-id" && open.projectName == "Far")
-        #expect(opened.link == "lurosdev://conversation/child" && opened.projectLink == "lurosdev://project/far-id" && opened.project == "Far")
-        #expect(opened.projectID == "far-id" && !opened.isThisProject && opened.note == nil)
+        // A project's chat cannot open a conversation in another project:
+        // the work stays here, and the other project's page starts its chat.
+        await #expect(throws: ToolDeniedError.self) {
+            _ = try await fixture.backend.conversationCreate(
+                ConversationCreateToolRequest(context: fixture.context(), prompt: "Build it", target: byName),
+            )
+        }
+        #expect(fixture.host.requests(AgentOpenRequest.self).isEmpty, "nothing was asked of the host")
         fixture.host.on(.agentList, reply: AgentListResponse(sessions: []))
         _ = try await fixture.backend.conversationList(ConversationListToolRequest(context: fixture.context(), target: byName))
         #expect(fixture.host.requests(AgentListRequest.self).last?.projectID == "far-id")

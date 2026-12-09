@@ -39,7 +39,45 @@ enum ToolCallSections {
             guard let result = detail.result, !result.isEmpty else { return [] }
             return [named(withoutLineNumbers(result))]
         }
+        if tool == .shellRun {
+            return commandSections(of: detail)
+        }
         return detail.sections.filter { $0.name != "reason" }
+    }
+
+    /// `shell_run` answers with the JSON of what ran — the exit code and two
+    /// streams, whose line breaks arrive as `\n` escapes — so the page showed
+    /// literal `\n` between the lines of every command. Decoded here, once,
+    /// it reads as what the command wrote, and Copy copies that.
+    private static func commandSections(of detail: ToolCallDetail) -> [ToolCallDetail.Section] {
+        detail.sections.compactMap { section in
+            guard section.isResult else {
+                return section.name == "reason" ? nil : section
+            }
+            guard let text = commandText(section.value) else { return section }
+            return ToolCallDetail.Section(name: section.name, value: text, isResult: true)
+        }
+    }
+
+    /// What a `RunCodeResponse` JSON said, as the output a terminal would
+    /// have shown: stdout, then stderr, then how it ended when it did not end
+    /// well. Nil when the result is not that shape.
+    private static func commandText(_ json: String) -> String? {
+        guard let data = json.data(using: .utf8),
+              case let .object(fields)? = try? JSONCoding.decode(JSONValue.self, from: data),
+              let stdout = fields["stdout"]?.stringValue
+        else { return nil }
+        var text = stdout
+        if let stderr = fields["stderr"]?.stringValue, !stderr.isEmpty {
+            if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+            text += stderr
+        }
+        if fields["timedOut"]?.boolValue == true {
+            text += (text.isEmpty ? "" : "\n") + String(localized: "Timed out")
+        } else if let exit = fields["exitCode"]?.doubleValue, Int(exit) != 0 {
+            text += (text.isEmpty ? "" : "\n") + String(localized: "Exit code \(Int(exit))")
+        }
+        return text.isEmpty ? String(localized: "No output") : text
     }
 
     /// The `content` a write or a create was given.

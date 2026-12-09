@@ -48,10 +48,10 @@ struct IcliPasscodeCommand: PasscodeKeybag {
         return status
     }
 
-    func unlock(passcode: String) -> UnlockAnswer {
+    func unlock(passcode: String, maximumFailures: Int) -> UnlockAnswer {
         let arguments = [
             "device", "passcode", "unlock", "--passcode-stdin",
-            "--max-failures", String(DevicePasscode.maximumFailures),
+            "--max-failures", String(maximumFailures),
         ]
         do {
             let run = try run(arguments, input: passcode)

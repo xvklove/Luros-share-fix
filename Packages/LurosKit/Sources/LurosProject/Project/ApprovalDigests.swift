@@ -94,6 +94,16 @@ public struct ApprovalDigests: Codable, Sendable, Equatable {
                 files[path] = try .string(CanonicalJSON.sha256Tag(ProjectFiles.read(path, in: root)))
             }
         }
+        for configName in ["Debug", "Release"] {
+            if let obf = document["configurations"]?[configName]?["obfuscation"] {
+                let plugins = (obf["clangPassPlugins"]?.arrayValue ?? []) + (obf["swiftPassPlugins"]?.arrayValue ?? [])
+                for item in plugins {
+                    if let path = item.stringValue {
+                        files[path] = try .string(CanonicalJSON.sha256Tag(ProjectFiles.read(path, in: root)))
+                    }
+                }
+            }
+        }
         return .object(JSONObject([
             ("description", .string("luros.build")),
             ("version", .integer(1)),

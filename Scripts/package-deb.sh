@@ -452,6 +452,14 @@ require_app_group() {
     }
 }
 
+icloud_storage_entitlements=(
+    com.apple.private.security.storage.CloudDocsDB
+    com.apple.private.security.storage.CloudKit
+    com.apple.private.security.storage.MobileDocuments
+    com.apple.private.security.storage.ciconia
+    com.apple.private.security.storage.iCloudDrive
+)
+
 # The app reaches the daemon (the client marker the daemon authenticates
 # against, plus the mach-lookup exception for the service name), reads other
 # apps' bundles and containers beside `no-sandbox`, and carries the GPU list
@@ -462,7 +470,8 @@ for key in com.fluoxetine.luros.client \
     platform-application \
     com.apple.private.security.no-sandbox \
     com.apple.private.security.storage.AppBundles \
-    com.apple.private.security.storage.AppDataContainers; do
+    com.apple.private.security.storage.AppDataContainers \
+    "${icloud_storage_entitlements[@]}"; do
     require_true "$app_signed_entitlements" "$key"
 done
 [[ -n "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.iokit-user-client-class:0' "$app_signed_entitlements" 2>/dev/null || true)" ]] || {
@@ -548,7 +557,8 @@ ldid -e "$installed_daemon" >"$daemon_signed_entitlements"
 for key in platform-application \
     com.apple.private.security.no-sandbox \
     com.apple.private.security.storage.AppBundles \
-    com.apple.private.security.storage.AppDataContainers; do
+    com.apple.private.security.storage.AppDataContainers \
+    "${icloud_storage_entitlements[@]}"; do
     require_true "$daemon_signed_entitlements" "$key"
 done
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.private.usernotifications.bundle-identifiers:0' "$daemon_signed_entitlements" 2>/dev/null || true)" == "$bundle_identifier" ]] || {
@@ -567,6 +577,11 @@ for worker in "${workers[@]}"; do
     for key in platform-application com.apple.private.security.no-sandbox; do
         require_true "$worker_signed_entitlements" "$key"
     done
+    if [[ "$worker" == luros-agent ]]; then
+        for key in "${icloud_storage_entitlements[@]}"; do
+            require_true "$worker_signed_entitlements" "$key"
+        done
+    fi
     require_absent "$worker_signed_entitlements" com.fluoxetine.luros.client "$worker"
     require_absent "$worker_signed_entitlements" wiki.qaq.irisin.client "$worker"
     require_absent "$worker_signed_entitlements" com.apple.private.usernotifications.bundle-identifiers "$worker"

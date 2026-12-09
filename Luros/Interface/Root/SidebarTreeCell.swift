@@ -23,7 +23,6 @@ final class SidebarTreeCell: SidebarGlassCell {
         disclosure.addTarget(self, action: #selector(toggleTree), for: .touchUpInside)
         disclosure.isAccessibilityElement = false
         guidesLayer.fillColor = UIColor.clear.cgColor
-        guidesLayer.lineWidth = 1 / UIScreen.main.scale
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -108,6 +107,7 @@ final class SidebarTreeCell: SidebarGlassCell {
             line(22 + CGFloat(row.depth) * step, height / 2 + 9, height)
         }
         guidesLayer.frame = contentView.bounds
+        guidesLayer.lineWidth = Hairline.length(for: self)
         guidesLayer.strokeColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         guidesLayer.path = path.cgPath
     }

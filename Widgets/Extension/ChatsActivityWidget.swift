@@ -30,7 +30,7 @@ struct ChatsActivityWidget: Widget {
                         if let summary = state.summaryLine {
                             Text(summary)
                                 .font(.rounded(.subheadline))
-                                .opacity(0.6)
+                                .foregroundStyle(WidgetTheme.island.secondaryInk)
                                 .lineLimit(1)
                                 .contentTransition(.numericText())
                         }
@@ -47,7 +47,10 @@ struct ChatsActivityWidget: Widget {
                     .font(.rounded(.title3, .bold))
                     .foregroundStyle(state.waitingCount > 0 ? WidgetTheme.island.amber : .white)
                     .contentTransition(.numericText())
-                    .frame(width: 26, alignment: .trailing)
+                    // The count keeps at least its column's width but is never
+                    // clipped by it: a larger Dynamic Type needs the room.
+                    .lineLimit(1)
+                    .frame(minWidth: 26, alignment: .trailing)
                     .accessibilityLabel(Text(state.summaryLine ?? ""))
             } minimal: {
                 MarkView(size: 24, braces: .white)
@@ -62,6 +65,7 @@ struct ChatsActivityWidget: Widget {
 @available(iOS 16.2, *)
 private struct ChatsLockScreenView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let state: ChatWidgetSnapshot
 
@@ -73,7 +77,9 @@ private struct ChatsLockScreenView: View {
         }
         .foregroundStyle(theme.ink)
         .padding(WidgetSpacing.card)
-        .animation(.easeInOut(duration: 0.35), value: state)
+        // A row arriving is a change of state, not an animation the reader
+        // asked for: with Reduce Motion on the card simply redraws.
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: state)
         .activityBackgroundTint(theme.ground)
         .activitySystemActionForegroundColor(theme.green)
         .widgetURL(state.mostUrgent?.link)

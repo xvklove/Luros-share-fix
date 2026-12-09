@@ -1,5 +1,7 @@
 import ActivityKit
 import Foundation
+import LurosCore
+import LurosProtocol
 import os
 import WidgetKit
 
@@ -15,7 +17,19 @@ import WidgetKit
 final class ChatWidgetPublisher {
     static let shared = ChatWidgetPublisher()
 
+    private struct CachedWidgetState {
+        var scannedCount: Int = 0
+        var waiting: [(id: String, tool: String)] = []
+        var turnOpen: Bool = false
+        var failed: Bool = false
+        var lastIsWorking: Bool = false
+        var lastTitle: String = ""
+        var lastProject: String?
+        var cached: ChatWidgetSnapshot.Chat?
+    }
+
     private weak var runtime: ChatRuntime?
+    private var widgetCache: [UUID: CachedWidgetState] = [:]
     /// Folder name to display name, read from the projects' manifests.
     @objc private dynamic var projectNames: [String: String] = [:]
     @objc private dynamic var isScheduled = false
@@ -80,9 +94,13 @@ final class ChatWidgetPublisher {
     /// would start one for a turn long over.
     @objc private dynamic func publish() {
         guard let runtime, runtime.isReconciled else { return }
+        if widgetCache.count > runtime.records.count {
+            let liveIDs = Set(runtime.records.keys)
+            widgetCache = widgetCache.filter { liveIDs.contains($0.key) }
+        }
         let listed = runtime.records.values.filter(\.isListedInWidgets).map { record in
             let project = record.summary.projectName.map { projectNames[$0] ?? $0 }
-            return (chat: record.widgetChat(projectName: project), updated: record.summary.lastInteraction)
+            return (chat: widgetChat(for: record, projectName: project), updated: record.summary.lastInteraction)
         }
         let snapshot = ChatWidgetSnapshot(chats: listed)
         if snapshot != written {
@@ -94,6 +112,81 @@ final class ChatWidgetPublisher {
             shownActivity = activity
             showActivity(activity)
         }
+    }
+
+    private func widgetChat(for record: ChatRecord, projectName: String?) -> ChatWidgetSnapshot.Chat {
+        let key = record.summary.id
+        let isWorking = record.summary.isWorking
+        let title = String(record.summary.displayTitle.prefix(80))
+        let events = record.events
+
+        var state = widgetCache[key] ?? CachedWidgetState()
+        var dirty = state.cached == nil
+            || state.lastIsWorking != isWorking
+            || state.lastTitle != title
+            || state.lastProject != projectName
+
+        if state.scannedCount > events.count {
+            state = CachedWidgetState()
+            dirty = true
+        }
+        if state.scannedCount < events.count {
+            for event in events[state.scannedCount...] {
+                let payload = event.payload
+                switch event.kind {
+                case "prompt", "steer", "messageStarted":
+                    state.turnOpen = true
+                    state.failed = false
+                case "approvalRequested":
+                    if let id = payload?["approvalID"]?.stringValue {
+                        let tool = payload?["tool"]?.stringValue ?? ""
+                        state.waiting.append((id, AgentToolName.canonical(tool)?.rawValue ?? tool))
+                    }
+                case "approvalResolved":
+                    let id = payload?["approvalID"]?.stringValue
+                    state.waiting.removeAll { $0.id == id }
+                case "finished":
+                    state.failed = payload?["reason"]?.stringValue == "failed"
+                    state.turnOpen = false
+                    state.waiting.removeAll()
+                case TaskEvent.stateKind:
+                    if let taskState = payload?["state"]?.stringValue.flatMap(TaskState.init(rawValue:)), taskState.isTerminal {
+                        if state.turnOpen, taskState == .failed || taskState == .interrupted {
+                            state.failed = true
+                        }
+                        state.turnOpen = false
+                        state.waiting.removeAll()
+                    }
+                default:
+                    break
+                }
+            }
+            state.scannedCount = events.count
+            dirty = true
+        }
+
+        if !dirty, let cached = state.cached {
+            return cached
+        }
+
+        let status: ChatWidgetSnapshot.Chat.Status = if isWorking {
+            state.waiting.isEmpty ? .working : .waiting
+        } else {
+            state.failed ? .failed : .done
+        }
+        let chat = ChatWidgetSnapshot.Chat(
+            id: key.uuidString,
+            title: title,
+            project: projectName,
+            status: status,
+            approvalTool: status == .waiting ? state.waiting.last?.tool : nil,
+        )
+        state.lastIsWorking = isWorking
+        state.lastTitle = title
+        state.lastProject = projectName
+        state.cached = chat
+        widgetCache[key] = state
+        return chat
     }
 
     private func write(_ snapshot: ChatWidgetSnapshot) {

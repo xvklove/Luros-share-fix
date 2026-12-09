@@ -78,6 +78,10 @@
 	<true/>
 	<key>SBAppUsesLocalNotifications</key>
 	<true/>
+	<key>UIAppFonts</key>
+	<array>
+		<string>ark-pixel-12px-proportional-zh_hans.ttf</string>
+	</array>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

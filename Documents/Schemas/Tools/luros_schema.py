@@ -172,6 +172,13 @@ def project_semantic_errors(project: dict) -> list[str]:
                 errors.append(f"/products/{index}/sources: {problem}")
     errors.extend(_swift_module_errors(project))
     errors.extend(_cxx_interop_errors(project))
+    has_app_or_executable = any(p["type"] in ("app", "executable") for p in project["products"])
+    for config_name in ("Debug", "Release"):
+        obf = project["configurations"][config_name].get("obfuscation")
+        if obf and obf.get("stripAll") is True and not has_app_or_executable:
+            errors.append(
+                f"/configurations/{config_name}/obfuscation/stripAll: stripAll applies only to app and executable products"
+            )
     return errors
 
 
@@ -646,6 +653,10 @@ def build_description(project: dict, root: Path) -> dict:
     for step in project["build"]["steps"]:
         if step["type"] == "script":
             files[step["file"]] = sha256_tag(read_inside(root, step["file"]))
+    for config_name in ("Debug", "Release"):
+        obf = project.get("configurations", {}).get(config_name, {}).get("obfuscation", {})
+        for plugin in obf.get("clangPassPlugins", []) + obf.get("swiftPassPlugins", []):
+            files[plugin] = sha256_tag(read_inside(root, plugin))
     return {"description": "luros.build", "version": 1, "project": selected, "files": files}
 
 

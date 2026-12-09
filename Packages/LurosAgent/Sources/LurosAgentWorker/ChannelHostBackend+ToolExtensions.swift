@@ -45,4 +45,8 @@ public extension ChannelHostBackend {
     func closeToolExtension(sessionID: String) async throws {
         try await service.toolHostClose(sessionID: sessionID)
     }
+
+    func ensurePluginHost(forceStart: Bool) async {
+        _ = try? await service.pluginHostEnsure(forceStart: forceStart)
+    }
 }

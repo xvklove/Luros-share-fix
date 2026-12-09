@@ -106,6 +106,13 @@ final class SidebarController: UIViewController {
     /// the page rather than as a pale plate.
     private let background = ChatBackgroundView()
 
+    private lazy var pluginsRow = SidebarFooterRow(
+        symbol: "cube.transparent",
+        title: String(localized: "Plugins"),
+    ) { [weak self] in
+        self?.openSidebarPlugins()
+    }
+
     private lazy var settingsRow = SidebarFooterRow(
         symbol: "gearshape",
         title: String(localized: "Settings"),
@@ -144,6 +151,7 @@ final class SidebarController: UIViewController {
 
         view.addSubview(tabs)
         view.addSubview(content)
+        view.addSubview(pluginsRow)
         view.addSubview(settingsRow)
 
         tabs.snp.makeConstraints { x in
@@ -155,10 +163,14 @@ final class SidebarController: UIViewController {
             x.leading.trailing.equalTo(view).inset(16)
             x.bottom.equalTo(view.safeAreaLayoutGuide).inset(10)
         }
+        pluginsRow.snp.makeConstraints { x in
+            x.leading.trailing.equalTo(view).inset(16)
+            x.bottom.equalTo(settingsRow.snp.top).offset(-8)
+        }
         content.snp.makeConstraints { x in
             x.top.equalTo(tabs.snp.bottom).offset(12)
             x.leading.trailing.equalTo(view)
-            x.bottom.equalTo(settingsRow.snp.top).offset(-10)
+            x.bottom.equalTo(pluginsRow.snp.top).offset(-10)
         }
 
         workspacesPage.onPick = { [weak self] summary in
@@ -327,6 +339,49 @@ final class SidebarController: UIViewController {
 
     @objc private func projectsChanged() {
         Task { await refreshProjects() }
+    }
+
+    private func openSidebarPlugins() {
+        let sidebarPanels = PluginStore.shared.installedPlugins().filter { record in
+            record.enabled && record.manifest.ui != nil && (record.manifest.ui?.showsInSidebar == true)
+        }
+        let dynamicItems = PluginUISlotManager.shared.snapshot.sidebarItems
+        if sidebarPanels.isEmpty && dynamicItems.isEmpty {
+            presentPageAsFormSheet(PluginsController())
+            return
+        }
+        let sheet = UIAlertController(
+            title: String(localized: "Plugins"),
+            message: nil,
+            preferredStyle: .actionSheet
+        )
+        for record in sidebarPanels {
+            sheet.addAction(UIAlertAction(title: record.manifest.localizedName(), style: .default) { [weak self] _ in
+                let panel = PluginWebPanelController(record: record) { prompt in
+                    NotificationCenter.default.post(name: .lurosOpenCreatorPrompt, object: prompt)
+                }
+                self?.presentPageAsFormSheet(panel)
+            })
+        }
+        for item in dynamicItems {
+            let label = (item.subtitle?.isEmpty == false) ? "\(item.title) — \(item.subtitle!)" : item.title
+            sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                Task { @MainActor in
+                    await PluginUISlotManager.shared.performSlotAction(
+                        pluginID: item.pluginID,
+                        surface: "sidebar",
+                        targetID: item.itemID,
+                        from: self
+                    )
+                }
+            })
+        }
+        sheet.addAction(UIAlertAction(title: String(localized: "Manage Plugins"), style: .default) { [weak self] _ in
+            self?.presentPageAsFormSheet(PluginsController())
+        })
+        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        sheet.popoverPresentationController?.sourceView = pluginsRow
+        present(sheet, animated: true)
     }
 
     private func refreshProjects() async {

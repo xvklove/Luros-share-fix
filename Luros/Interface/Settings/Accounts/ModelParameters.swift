@@ -44,13 +44,13 @@ enum ModelParameters {
         }
     }
 
-    private static func key(_ provider: AgentProvider, _ model: String) -> String {
-        "modelParameters.\(provider.rawValue).\(model)"
+    private static func key(_ provider: AgentProvider, storeID: String? = nil, _ model: String) -> String {
+        "modelParameters.\(AccountNames.storageKey(provider: provider, storeID: storeID)).\(model)"
     }
 
-    static func values(for provider: AgentProvider?, model: String?) -> Values {
+    static func values(for provider: AgentProvider?, storeID: String? = nil, model: String?) -> Values {
         guard let provider, let model, !model.isEmpty,
-              let stored = UserDefaults.standard.dictionary(forKey: key(provider, model))
+              let stored = UserDefaults.standard.dictionary(forKey: key(provider, storeID: storeID, model))
         else { return Values() }
         return Values(
             contextWindow: stored["contextWindow"] as? Int,
@@ -61,9 +61,9 @@ enum ModelParameters {
         )
     }
 
-    static func save(_ values: Values, for provider: AgentProvider, model: String) {
+    static func save(_ values: Values, for provider: AgentProvider, storeID: String? = nil, model: String) {
         if values.isEmpty {
-            UserDefaults.standard.removeObject(forKey: key(provider, model))
+            UserDefaults.standard.removeObject(forKey: key(provider, storeID: storeID, model))
         } else {
             // Only what the user set is stored: a plist cannot hold an
             // optional, and an absent key is what the catalog or the record
@@ -74,8 +74,16 @@ enum ModelParameters {
             if let acceptsImages = values.acceptsImages { stored["acceptsImages"] = acceptsImages }
             if let reasoning = values.reasoning { stored["reasoning"] = reasoning }
             if let followsCatalog = values.followsCatalog { stored["followsCatalog"] = followsCatalog }
-            UserDefaults.standard.set(stored, forKey: key(provider, model))
+            UserDefaults.standard.set(stored, forKey: key(provider, storeID: storeID, model))
         }
         NotificationCenter.default.post(name: .modelParametersChanged, object: nil)
+    }
+
+    static func removeAll(for provider: AgentProvider, storeID: String? = nil) {
+        let prefix = "modelParameters.\(AccountNames.storageKey(provider: provider, storeID: storeID))."
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            defaults.removeObject(forKey: key)
+        }
     }
 }

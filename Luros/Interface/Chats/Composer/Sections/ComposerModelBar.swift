@@ -65,6 +65,15 @@ final class ComposerModelBar: ComposerSectionView {
 
     /// The run is going: with nothing typed the send becomes a stop.
     private var sendIsStop = false
+    /// Dynamic plugin controls (usage rings, badges, icons) placed beside the context ring.
+    private var pluginSlotButtons: [PluginComposerSlotButton] = []
+    private var pluginSlotsObserver: NSObjectProtocol?
+
+    deinit {
+        if let pluginSlotsObserver {
+            NotificationCenter.default.removeObserver(pluginSlotsObserver)
+        }
+    }
 
     override func initializeViews() {
         super.initializeViews()
@@ -104,6 +113,41 @@ final class ComposerModelBar: ComposerSectionView {
 
         setEfforts([], selected: nil)
         setVisible(true)
+
+        reloadPluginSlotButtons()
+        pluginSlotsObserver = NotificationCenter.default.addObserver(
+            forName: .lurosPluginUISlotsDidChange,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reloadPluginSlotButtons()
+            }
+        }
+    }
+
+    @MainActor
+    private func reloadPluginSlotButtons() {
+        for btn in pluginSlotButtons {
+            btn.removeFromSuperview()
+        }
+        pluginSlotButtons.removeAll()
+        let items = PluginUISlotManager.shared.snapshot.composerItems
+        for item in items.prefix(4) {
+            let btn = PluginComposerSlotButton(item: item)
+            btn.tapAction = { [item] in
+                Task { @MainActor in
+                    await PluginUISlotManager.shared.performSlotAction(
+                        pluginID: item.pluginID,
+                        surface: "composer",
+                        targetID: item.itemID
+                    )
+                }
+            }
+            addSubview(btn)
+            pluginSlotButtons.append(btn)
+        }
+        setNeedsLayout()
     }
 
     // MARK: - State
@@ -111,7 +155,7 @@ final class ComposerModelBar: ComposerSectionView {
     /// The mark of the model that will answer: whose model the name says it is,
     /// and the provider's own where the name says nothing — its artwork, or a
     /// plain symbol for a provider the bundle has none for.
-    func setModel(_ provider: AgentProvider?, model: String?) {
+    func setModel(_ provider: AgentProvider?, accountName: String? = nil, model: String?) {
         updateControls { [self] in
             // A mark keeps the colours it was drawn with: as a template it
             // would be one flat silhouette, and a black one in light mode. Only
@@ -123,7 +167,7 @@ final class ComposerModelBar: ComposerSectionView {
                 modelButton.iconView.image = UIImage(systemName: "cpu")?.withRenderingMode(.alwaysTemplate)
             }
             modelButton.accessibilityLabel = String(localized: "Select Model")
-            modelButton.accessibilityValue = [provider?.displayName, model]
+            modelButton.accessibilityValue = [accountName ?? provider?.displayName, model]
                 .compactMap { $0 }
                 .joined(separator: " · ")
         }
@@ -367,6 +411,30 @@ final class ComposerModelBar: ComposerSectionView {
                 quotaButton.isUserInteractionEnabled = false
                 quotaButton.accessibilityElementsHidden = true
                 quotaButton.frame = .zero
+            }
+        }
+        if !quotaButton.isHidden, quotaButton.alpha > 0 {
+            x += quotaButton.frame.width + spacing
+        }
+        for btn in pluginSlotButtons {
+            let size = btn.preferredSize
+            let available = max(0, maxRight - x)
+            if available >= size.width {
+                btn.alpha = 1
+                btn.isUserInteractionEnabled = true
+                btn.accessibilityElementsHidden = false
+                btn.frame = directionalFrame(CGRect(
+                    x: x,
+                    y: (bounds.height - size.height) / 2,
+                    width: size.width,
+                    height: size.height,
+                ))
+                x += size.width + spacing
+            } else {
+                btn.alpha = 0
+                btn.isUserInteractionEnabled = false
+                btn.accessibilityElementsHidden = true
+                btn.frame = .zero
             }
         }
     }

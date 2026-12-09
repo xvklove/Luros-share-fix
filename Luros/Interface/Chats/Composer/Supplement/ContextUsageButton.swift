@@ -159,6 +159,10 @@ final class QuotaBadgeButton: UIControl {
     static let height: CGFloat = ContextUsageButton.size
 
     private let label = UILabel()
+    /// The spent share, drawn under the figure: the badge reads as a short
+    /// bar, not as a box of text.
+    private let bar = UIView()
+    private var fraction: CGFloat = 0
     var tapAction: () -> Void = {}
     private var isTrackingTap = false
     @objc private dynamic var expanded = false
@@ -170,6 +174,13 @@ final class QuotaBadgeButton: UIControl {
         layer.cornerRadius = 7
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
+        clipsToBounds = true
+
+        bar.layer.cornerRadius = 7
+        bar.layer.cornerCurve = .continuous
+        bar.isAccessibilityElement = false
+        bar.isHidden = true
+        addSubview(bar)
 
         label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
         label.textAlignment = .center
@@ -198,6 +209,7 @@ final class QuotaBadgeButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        bar.frame = CGRect(x: 0, y: 0, width: bounds.width * fraction, height: bounds.height)
         label.frame = bounds.insetBy(dx: 5, dy: 2)
     }
 
@@ -221,7 +233,16 @@ final class QuotaBadgeButton: UIControl {
         label.textColor = color
         layer.borderColor = color.withAlphaComponent(0.45).cgColor
         backgroundColor = color.withAlphaComponent(0.1)
+        if let pct = display.usedPercent {
+            fraction = CGFloat(max(0, min(100, NSDecimalNumber(decimal: pct).doubleValue)) / 100)
+            bar.backgroundColor = color.withAlphaComponent(0.22)
+            bar.isHidden = false
+        } else {
+            fraction = 0
+            bar.isHidden = true
+        }
         accessibilityValue = display.headline
+        setNeedsLayout()
         invalidateIntrinsicContentSize()
         setNeedsLayout()
     }

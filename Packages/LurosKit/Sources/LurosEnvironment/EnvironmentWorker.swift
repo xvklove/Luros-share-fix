@@ -1,4 +1,5 @@
 import LurosCore
+import LurosGit
 import LurosProtocol
 import Foundation
 
@@ -183,6 +184,8 @@ public final class EnvironmentWorker: @unchecked Sendable {
             await WorkerMain.serve(GitMergeRequest.self, request) { [self] in try git.merge($0) }
         case .gitMergeAbort:
             await WorkerMain.serve(GitMergeAbortRequest.self, request) { [self] in try git.abortMerge($0) }
+        case .gitMergeKeepOurs:
+            await WorkerMain.serve(GitMergeKeepOursRequest.self, request) { [self] in try git.keepOurs($0) }
         case .gitTagCreate:
             await WorkerMain.serve(GitTagCreateRequest.self, request) { [self] in try git.createTag($0) }
         case .gitTagDelete:
@@ -298,7 +301,23 @@ public final class EnvironmentWorker: @unchecked Sendable {
         case .gitPull:
             await startTask(GitPullRequest.self, request) { [self] typed, _ in
                 let target = try git.preparePull(typed)
-                return { reporter, _ in try reporter.emit("result", self.git.pull(target, reporter: reporter)) }
+                return { reporter, _ in
+                    let result = try self.git.pull(target, reporter: reporter)
+                    try reporter.emit("result", result)
+                    // A reconcile pull that stopped on conflicts left the
+                    // merge in progress: the task ends `conflict` with the
+                    // paths already in its `result`, so the app can offer
+                    // Abort or Resolve rather than a fast-forward failure.
+                    if typed.strategy == .reconcile,
+                       result["outcome"]?.stringValue == GitPullOutcome.conflict.rawValue
+                    {
+                        throw LurosError(
+                            .conflict,
+                            "The pull stopped on conflicts. Resolve them and commit, or abort the merge.",
+                            reason: .mergeConflicts,
+                        )
+                    }
+                }
             }
         case .gitPush:
             await startTask(GitPushRequest.self, request) { [self] typed, _ in

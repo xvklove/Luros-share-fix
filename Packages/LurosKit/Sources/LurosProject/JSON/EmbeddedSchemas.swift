@@ -309,7 +309,79 @@ enum EmbeddedSchemas {
           "items": { "$ref": "#/$defs/flag" }
         },
         "swiftFlags": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/flag" } },
-        "linkFlags": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/flag" } }
+        "linkFlags": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/flag" } },
+        "obfuscation": { "$ref": "#/$defs/obfuscation" }
+      }
+    },
+    "obfuscation": {
+      "description": "Optional per-configuration code protection and obfuscation settings. Omitting this object or any member leaves default build behaviour unchanged.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deadStrip": {
+          "description": "Pass -dead_strip to the linker to drop unreachable functions and data.",
+          "type": "boolean"
+        },
+        "hideInlines": {
+          "description": "Pass -fvisibility-inlines-hidden to C++ and Objective-C++ compilations (and Swift C++ interop).",
+          "type": "boolean"
+        },
+        "swiftReflection": {
+          "description": "Control Swift reflection metadata emission: full (default), without-names (-disable-reflection-names), or none (-disable-reflection-metadata).",
+          "enum": ["full", "without-names", "none"]
+        },
+        "stripAll": {
+          "description": "Strip all non-dynamic symbols (plain strip) on app and executable products after dsym.",
+          "type": "boolean"
+        },
+        "cxxObfusheader": {
+          "description": "Expose Luros's bundled iOS-adapted obfusheader.h (Apache-2.0) to C++ and Objective-C++ compilations (and Swift C++ interop).",
+          "type": "boolean"
+        },
+        "stringEncryption": {
+          "description": "Encrypt string literals at LLVM IR level across C, Objective-C, C++, Objective-C++ and Swift with no source edits required, plus inline stack/TLS encryption for explicit LUROS_OBF_STR(\"...\") and LUROS_OBF_NSSTR(\"...\") calls.",
+          "type": "boolean"
+        },
+        "bogusControlFlow": {
+          "description": "With no source edits, put an opaque predicate from a volatile private global before an unconditional branch of the LLVM IR of C, Objective-C, C++, Objective-C++ and Swift, both arms leading where the block went.",
+          "type": "boolean"
+        },
+        "instructionSubstitution": {
+          "description": "With no source edits, rewrite integer add, sub, xor, or, and and multiplies by a constant in the project's LLVM IR as equivalent mixed boolean-arithmetic expressions. The rewritten IR is recompiled with the IR pipeline off, which leaves code generation at the configuration's own optimisation.",
+          "type": "boolean"
+        },
+        "objcHeaderMap": {
+          "description": "Project-relative header injected via -include for Objective-C and Objective-C++ files to rename internal symbols.",
+          "$ref": "#/$defs/relativePath"
+        },
+        "autoObjCRename": {
+          "description": "Scan project-implemented Objective-C classes, protocols and selectors (excluding SDK symbols, info/resource plists and unimplemented declarations) to generate a randomized #define symbol map header injected via -include.",
+          "type": "boolean"
+        },
+        "objcExclude": {
+          "description": "Objective-C class, protocol or selector names preserved when autoObjCRename is enabled.",
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_:]{0,127}$"
+          }
+        },
+        "clangPassPlugins": {
+          "description": "Project-relative LLVM pass plugin files passed via -fpass-plugin= to C, C++, Objective-C and Objective-C++ compilations.",
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/relativePath" }
+        },
+        "swiftPassPlugins": {
+          "description": "Project-relative LLVM pass plugin files passed via -load-pass-plugin= to Swift 6.0+ compilations.",
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/relativePath" }
+        }
       }
     },
     "extensionSupport": {

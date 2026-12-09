@@ -117,6 +117,77 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
         }
     }
 
+    public struct Obfuscation: Codable, Sendable, Equatable {
+        public enum SwiftReflection: String, Codable, Sendable, CaseIterable {
+            case full
+            case withoutNames = "without-names"
+            case none
+        }
+
+        public var deadStrip: Bool?
+        public var hideInlines: Bool?
+        public var swiftReflection: SwiftReflection?
+        public var stripAll: Bool?
+        public var cxxObfusheader: Bool?
+        public var stringEncryption: Bool?
+        /// Opaque branches at the LLVM IR level: a `volatile` predicate before
+        /// an unconditional branch, both arms leading where the block went.
+        public var bogusControlFlow: Bool?
+        /// Equivalent mixed boolean-arithmetic forms for integer `add`, `sub`,
+        /// `xor`, `or`, `and` and multiplies by a constant, at the IR level.
+        public var instructionSubstitution: Bool?
+        public var objcHeaderMap: String?
+        public var autoObjCRename: Bool?
+        public var objcExclude: [String]?
+        public var clangPassPlugins: [String]?
+        public var swiftPassPlugins: [String]?
+
+        public init(
+            deadStrip: Bool? = nil,
+            hideInlines: Bool? = nil,
+            swiftReflection: SwiftReflection? = nil,
+            stripAll: Bool? = nil,
+            cxxObfusheader: Bool? = nil,
+            stringEncryption: Bool? = nil,
+            bogusControlFlow: Bool? = nil,
+            instructionSubstitution: Bool? = nil,
+            objcHeaderMap: String? = nil,
+            autoObjCRename: Bool? = nil,
+            objcExclude: [String]? = nil,
+            clangPassPlugins: [String]? = nil,
+            swiftPassPlugins: [String]? = nil,
+        ) {
+            self.deadStrip = deadStrip
+            self.hideInlines = hideInlines
+            self.swiftReflection = swiftReflection
+            self.stripAll = stripAll
+            self.cxxObfusheader = cxxObfusheader
+            self.stringEncryption = stringEncryption
+            self.bogusControlFlow = bogusControlFlow
+            self.instructionSubstitution = instructionSubstitution
+            self.objcHeaderMap = objcHeaderMap
+            self.autoObjCRename = autoObjCRename
+            self.objcExclude = objcExclude
+            self.clangPassPlugins = clangPassPlugins
+            self.swiftPassPlugins = swiftPassPlugins
+        }
+
+        public var isActive: Bool {
+            deadStrip == true
+                || hideInlines == true
+                || (swiftReflection != nil && swiftReflection != .full)
+                || stripAll == true
+                || cxxObfusheader == true
+                || stringEncryption == true
+                || bogusControlFlow == true
+                || instructionSubstitution == true
+                || objcHeaderMap != nil
+                || autoObjCRename == true
+                || !(clangPassPlugins ?? []).isEmpty
+                || !(swiftPassPlugins ?? []).isEmpty
+        }
+    }
+
     public struct Configuration: Codable, Sendable, Equatable {
         public var optimization: String
         public var debugInfo: Bool
@@ -127,6 +198,7 @@ public struct ProjectDocument: Codable, Sendable, Equatable {
         public var cxxFlags: [String]?
         public var swiftFlags: [String]?
         public var linkFlags: [String]?
+        public var obfuscation: Obfuscation?
     }
 
     public struct Configurations: Codable, Sendable, Equatable {

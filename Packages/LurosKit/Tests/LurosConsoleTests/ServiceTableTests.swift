@@ -66,6 +66,10 @@ final class ServiceTableTests: XCTestCase {
             return Row(reply: ProjectCheckResponse(passed: true)) { _ = try await $0.projectCheck(projectID: "p") }
         case .projectRename:
             return Row(reply: ProjectRenameResponse(projectID: "p", displayName: "Hello", changed: true)) { _ = try await $0.projectRename(.init(projectID: "p", displayName: "Hello")) }
+        case .projectConfigureObfuscation:
+            return Row(reply: ProjectConfigureObfuscationResponse(projectID: "p", configuration: .release, enabled: true)) {
+                _ = try await $0.projectConfigureObfuscation(.init(projectID: "p", configuration: .release, enabled: true))
+            }
         case .projectDelete:
             return Row(reply: ProjectDeleteResponse(projectID: "p", projectName: "Hello")) { _ = try await $0.projectDelete(.init(projectID: "p")) }
         case .buildStart:
@@ -328,6 +332,56 @@ final class ServiceTableTests: XCTestCase {
             return Row(reply: ack) { try await $0.gitCredentialSet(GitCredentialSetRequest(host: "example.com", username: "u", token: "t")) }
         case .gitCredentialRemove:
             return Row(reply: ack) { try await $0.gitCredentialRemove(host: "example.com") }
+        case .confirmLoadedCancel:
+            return Row(reply: ack) { try await $0.confirmLoadedCancel(taskID: id) }
+        case .agentGenerateImage:
+            return Row(reply: AgentGenerateImageResponse(image: AgentGeneratedImage(data: "", mimeType: "image/png"))) { _ = try await $0.agentGenerateImage(sessionID: "s", prompt: "p") }
+        case .gitBranches:
+            return Row(reply: GitBranchesResponse()) { _ = try await $0.gitBranches(projectID: "p") }
+        case .gitBranchCreate:
+            return Row(reply: GitBranchCreateResponse(name: "b")) { _ = try await $0.gitBranchCreate(GitBranchCreateRequest(projectID: "p", name: "b")) }
+        case .gitBranchCheckout:
+            return Row(reply: GitBranchCheckoutResponse(branch: "b")) { _ = try await $0.gitBranchCheckout(GitBranchCheckoutRequest(projectID: "p", name: "b")) }
+        case .gitBranchDelete:
+            return Row(reply: ack) { try await $0.gitBranchDelete(GitBranchDeleteRequest(projectID: "p", name: "b")) }
+        case .gitBranchRename:
+            return Row(reply: GitBranchRenameResponse(name: "b")) { _ = try await $0.gitBranchRename(GitBranchRenameRequest(projectID: "p", from: "a", to: "b")) }
+        case .gitMerge:
+            return Row(reply: GitMergeResponse(outcome: .upToDate)) { _ = try await $0.gitMerge(GitMergeRequest(projectID: "p", branch: "b")) }
+        case .gitMergeAbort:
+            return Row(reply: ack) { try await $0.gitMergeAbort(projectID: "p") }
+        case .gitMergeKeepOurs:
+            return Row(reply: GitMergeResponse(outcome: .merged)) { _ = try await $0.gitMergeKeepOurs(GitMergeKeepOursRequest(projectID: "p")) }
+        case .gitTagCreate:
+            return Row(reply: GitTagCreateResponse(name: "t")) { _ = try await $0.gitTagCreate(GitTagCreateRequest(projectID: "p", name: "t")) }
+        case .gitTagDelete:
+            return Row(reply: ack) { try await $0.gitTagDelete(projectID: "p", name: "t") }
+        case .gitLog:
+            return Row(reply: GitLogResponse()) { _ = try await $0.gitLog(projectID: "p") }
+        case .gitCommitDetail:
+            return Row(reply: GitCommitDetailResponse(id: "c", message: "m", authorName: "n", authorEmail: "e@example.com", authoredAt: 0)) { _ = try await $0.gitCommitDetail(projectID: "p", commit: "c") }
+        case .gitCommitFileDiff:
+            return Row(reply: GitCommitFileDiffResponse(diff: "")) { _ = try await $0.gitCommitFileDiff(projectID: "p", commit: "c", path: "f") }
+        case .gitFileVersions:
+            return Row(reply: GitFileVersionsResponse()) { _ = try await $0.gitFileVersions(projectID: "p", path: "f", staged: false) }
+        case .gitRestore:
+            return Row(reply: ack) { try await $0.gitRestore(projectID: "p", paths: ["f"], source: .head) }
+        case .gitDeletePaths:
+            return Row(reply: ack) { try await $0.gitDeletePaths(projectID: "p", paths: ["f"]) }
+        case .gitIgnoreAppend:
+            return Row(reply: GitIgnoreAppendResponse(added: true)) { _ = try await $0.gitIgnoreAppend(projectID: "p", pattern: "*.log") }
+        case .gitReset:
+            return Row(reply: GitResetResponse(commit: "c")) { _ = try await $0.gitReset(projectID: "p", commit: "c", mode: .mixed) }
+        case .gitStashList:
+            return Row(reply: GitStashListResponse()) { _ = try await $0.gitStashList(projectID: "p") }
+        case .gitStashSave:
+            return Row(reply: GitStashSaveResponse(saved: true)) { _ = try await $0.gitStashSave(projectID: "p") }
+        case .gitStashApply:
+            return Row(reply: GitStashApplyResponse()) { _ = try await $0.gitStashApply(projectID: "p", index: 0, pop: true) }
+        case .gitStashDrop:
+            return Row(reply: ack) { try await $0.gitStashDrop(projectID: "p", index: 0) }
+        case .gitStashClear:
+            return Row(reply: ack) { try await $0.gitStashClear(projectID: "p") }
         case .gitRepositoryCreate:
             let created = GitRepositoryCreateResponse(
                 fullName: "u/r",
@@ -385,6 +439,18 @@ final class ServiceTableTests: XCTestCase {
         case .storagePurge:
             return Row(reply: StoragePurgeResponse(reclaimed: 1, purged: [.temporary])) {
                 _ = try await $0.storagePurge([.temporary])
+            }
+        case .pluginHostEnsure:
+            return Row(reply: PluginHostStatusResponse(running: true, pid: 100, socketPath: PluginPaths.socketPath())) {
+                _ = try await $0.pluginHostEnsure(forceStart: true)
+            }
+        case .pluginHostRestart:
+            return Row(reply: PluginHostStatusResponse(running: true, pid: 101, socketPath: PluginPaths.socketPath())) {
+                _ = try await $0.pluginHostRestart()
+            }
+        case .pluginHostStatus:
+            return Row(reply: PluginHostStatusResponse(running: true, pid: 101, socketPath: PluginPaths.socketPath())) {
+                _ = try await $0.pluginHostStatus()
             }
         }
     }

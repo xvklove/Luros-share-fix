@@ -15,6 +15,7 @@ public struct AgentRewritePromptRequest: OperationRequest {
     /// Which account and model to ask. Nil takes the app's current choice, as
     /// a message does.
     public var provider: AgentProvider?
+    public var accountID: String?
     public var model: String?
     /// The instructions this turn is given, in place of the shipped prompt
     /// optimization file. The app uses it for a commit message, whose shape
@@ -24,11 +25,13 @@ public struct AgentRewritePromptRequest: OperationRequest {
     public init(
         text: String,
         provider: AgentProvider? = nil,
+        accountID: String? = nil,
         model: String? = nil,
         instructions: String? = nil,
     ) {
         self.text = text
         self.provider = provider
+        self.accountID = accountID
         self.model = model
         self.instructions = instructions
     }

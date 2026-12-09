@@ -72,8 +72,6 @@ struct GitHubSkillCandidate: Equatable, Sendable {
         case invalidName
         /// No description, or one written as a YAML block kwwk does not read.
         case noDescription
-        /// A description over kwwk's 1,024 characters.
-        case longDescription
         /// `disable-model-invocation: true`: for typing as a command, which
         /// Luros's chats do not take, so its catalogue leaves it out.
         case userInvokedOnly
@@ -218,8 +216,6 @@ struct GitHubSkillLayout: Equatable, Sendable {
             problem = .invalidName
         } else if manifest?.description == nil || manifest?.describesInBlock == true {
             problem = .noDescription
-        } else if description.count > SkillManifest.maximumDescriptionLength {
-            problem = .longDescription
         } else if manifest?.disablesModelInvocation == true {
             problem = .userInvokedOnly
         } else if builtInNames.contains(name) {

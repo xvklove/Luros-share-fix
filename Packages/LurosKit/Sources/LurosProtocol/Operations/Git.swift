@@ -274,21 +274,56 @@ public struct GitFetchRequest: OperationRequest {
     }
 }
 
-/// Fetches, then fast-forwards the checked-out branch to its upstream
-/// (`branch.<name>.remote`/`merge`, else `<remote>/<name>`). Never merges
-/// or rebases: a branch that has diverged, or a worktree change the
-/// fast-forward would overwrite, fails with `conflict` and changes nothing.
-/// A task of kind `environment`; `result` {branch, from, to, upToDate}.
+/// Fetches, then takes the upstream's commits (`branch.<name>.remote` /
+/// `merge`, else `<remote>/<name>`) into the checked-out branch.
+///
+/// `strategy` says how: `fastForwardOnly`, the default, moves the branch and
+/// nothing else — one that has diverged fails with `conflict` and reason
+/// `notFastForward`, and a worktree change the pull would overwrite is
+/// `conflict` too, both changing nothing; `reconcile` also merges, so a
+/// branch an automated commit has moved is not a reason to fail. A
+/// `reconcile` pull that stops on conflicts ends `conflict` with reason
+/// `mergeConflicts`, leaves the merge in progress, and names the paths in
+/// `result` {conflicts}. A task of kind `environment`; `result` {branch,
+/// from, to, upToDate, outcome, conflicts?}: `outcome` is `upToDate`,
+/// `fastForward`, `merged` or `conflict`.
 public struct GitPullRequest: OperationRequest {
     public typealias Response = TaskHandle
     public static let operation = AppOperation.gitPull
     public var projectID: String
     public var remote: String?
+    public var strategy: GitPullStrategy
 
-    public init(projectID: String, remote: String? = nil) {
+    public init(projectID: String, remote: String? = nil, strategy: GitPullStrategy = .fastForwardOnly) {
         self.projectID = projectID
         self.remote = remote
+        self.strategy = strategy
     }
+}
+
+/// What a pull did with the branch it found, as its `result` event says.
+public enum GitPullOutcome: String, Codable, Sendable, Equatable, Hashable {
+    /// The branch already had everything the upstream has.
+    case upToDate
+    /// The branch moved to the upstream's commit.
+    case fastForward
+    /// The branch and its upstream had both moved, so a merge commit joined
+    /// them.
+    case merged
+    /// The two sides changed the same lines. The merge is in progress and
+    /// `result` {conflicts} names the paths.
+    case conflict
+}
+
+/// How a pull takes commits its branch does not have. The same two answers
+/// LurosGit's own pull gives.
+public enum GitPullStrategy: String, Codable, Sendable, Equatable, Hashable {
+    /// Fast-forward only, as `git pull --ff-only` does: a branch that has
+    /// diverged fails with reason `notFastForward` and changes nothing.
+    case fastForwardOnly
+    /// A fast-forward when one is possible, a merge commit when the branch
+    /// has diverged, and a merge left in progress on conflicts.
+    case reconcile
 }
 
 /// Pushes a local branch (nil: the checked-out one) to the branch of the
@@ -342,6 +377,15 @@ public extension LurosError.Reason {
     static let noSuchRemote = Self(rawValue: "noSuchRemote")
     /// `conflict`: a push's `url` is not the URL its remote already has.
     static let remoteURLDiffers = Self(rawValue: "remoteURLDiffers")
+    /// `conflict`: a fast-forward-only pull found a branch that has commits
+    /// its upstream does not. Nothing was changed.
+    static let notFastForward = Self(rawValue: "notFastForward")
+    /// `conflict`: a push the remote refused because its branch has commits
+    /// this one does not, or a hook of its said no.
+    static let rejected = Self(rawValue: "rejected")
+    /// `conflict`: a reconcile pull stopped on conflicts, and the merge is
+    /// in progress. The `result` event names the paths.
+    static let mergeConflicts = Self(rawValue: "mergeConflicts")
 }
 
 // MARK: Settings and credentials (the app's only)
@@ -626,8 +670,8 @@ public extension LurosService {
         try await send(GitFetchRequest(projectID: projectID, remote: remote, branch: branch))
     }
 
-    func gitPull(projectID: String, remote: String? = nil) async throws -> TaskHandle {
-        try await send(GitPullRequest(projectID: projectID, remote: remote))
+    func gitPull(projectID: String, remote: String? = nil, strategy: GitPullStrategy = .fastForwardOnly) async throws -> TaskHandle {
+        try await send(GitPullRequest(projectID: projectID, remote: remote, strategy: strategy))
     }
 
     func gitPush(_ request: GitPushRequest) async throws -> TaskHandle {

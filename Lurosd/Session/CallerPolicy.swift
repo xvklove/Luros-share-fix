@@ -57,6 +57,7 @@ enum CallerPolicy {
         // (DiagnosticsHandler holds the cancel to the session's own checks).
         .confirmLoaded, .confirmLoadedAttach, .confirmLoadedCancel, .captureScreen, .readUITree, .uiAction,
         .toolHostOpen, .toolHostClose, .toolHostCall,
+        .pluginHostEnsure, .pluginHostStatus,
         .gitStatus, .gitDiff, .gitStage, .gitUnstage, .gitCommit, .gitInit,
         .gitCloneInto, .gitFetch, .gitPull, .gitPush,
         // Its own project's commits combined into one, under Confirm only as
@@ -71,7 +72,7 @@ enum CallerPolicy {
         // (AgentGitBranchRules covers it too). A tag, a discarded path and
         // the files a clean takes go through the same rule.
         .gitBranches, .gitBranchCreate, .gitBranchCheckout, .gitBranchDelete, .gitBranchRename,
-        .gitMerge, .gitMergeAbort, .gitLog, .gitCommitDetail,
+        .gitMerge, .gitMergeAbort, .gitMergeKeepOurs, .gitLog, .gitCommitDetail,
         .gitTagCreate, .gitTagDelete, .gitRestore, .gitDeletePaths,
         // The project's stash: listed freely, and saved, applied, dropped or
         // cleared only as the user approved that call.

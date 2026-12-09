@@ -316,7 +316,14 @@ final class ModelConnectivityController: UITableViewController {
             var config = UIListContentConfiguration.valueCell()
             if indexPath.row == 0 {
                 config.text = String(localized: "Provider")
-                config.secondaryText = request.provider.displayName
+                let custom = AccountNames.customName(for: request.provider, storeID: request.accountID)
+                if let custom {
+                    config.secondaryText = "\(custom) · \(request.provider.displayName)"
+                } else if let number = request.accountID.flatMap(AgentAccountID.number(of:)) {
+                    config.secondaryText = "\(request.provider.displayName) #\(number)"
+                } else {
+                    config.secondaryText = request.provider.displayName
+                }
             } else {
                 config.text = String(localized: "Model")
                 config.secondaryText = request.model

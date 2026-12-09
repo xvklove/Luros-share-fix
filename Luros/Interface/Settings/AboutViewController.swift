@@ -106,12 +106,15 @@ final class AboutViewController: UITableViewController {
             let build = info?["CFBundleVersion"] as? String ?? "?"
             content.text = String(localized: "Version")
             content.secondaryText = "\(version) (\(build))"
+            content.leadingGlyph(.version)
             cell.accessoryType = .none
             cell.selectionStyle = .none
         case .licenses:
             content.text = String(localized: "Open Source Licenses")
+            content.leadingGlyph(.licenses)
         case .logs:
             content.text = String(localized: "Logs")
+            content.leadingGlyph(.logs)
         }
         cell.contentConfiguration = content
         return cell

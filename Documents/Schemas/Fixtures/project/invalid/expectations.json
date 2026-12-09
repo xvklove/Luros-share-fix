@@ -7,6 +7,7 @@
   "unknown-kind.json": "is not one of",
   "tweak-without-filter.json": "missing tweakFilter",
   "reserved-define.json": "member name not allowed",
+  "obfuscation-strip-all-without-app.json": "stripAll applies only to app and executable products",
   "bad-template-digest.json": "does not match",
   "layout-outside-bootstrap.json": "does not match",
   "deployment-below-floor.json": "does not match",

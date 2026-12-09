@@ -58,9 +58,26 @@ enum ProviderModels {
             : providerDescriptor(forStoreId: provider.kind.storeID)?.catalogKey
     }
 
-    static func list(_ provider: AgentProvider, credentials: OAuthCredentials) -> [String] {
+    static func list(
+        _ provider: AgentProvider,
+        storeID: String? = nil,
+        credentials: OAuthCredentials,
+        dataRoot: LurosDataRoot? = nil,
+    ) -> [String] {
+        let accountStoreID = storeID ?? provider.storeID
+        if provider == .antigravity,
+           let cached = AntigravityModelCache.shared.models(for: accountStoreID, dataRoot: dataRoot),
+           !cached.isEmpty
+        {
+            return cached.map(\.id)
+        }
         let catalog = catalogKey(provider, credentials: credentials)
         var models = catalog.map { ModelsCatalog.models(for: $0).map(\.id) } ?? []
+        if provider == .antigravity {
+            for supplement in AntigravityCatalogSupplement.entries where !models.contains(supplement.id) {
+                models.insert(supplement.id, at: 0)
+            }
+        }
         if case let .string(model)? = credentials.extras[AgentSignInField.defaultModel.rawValue], !model.isEmpty {
             models.removeAll { $0 == model }
             models.insert(model, at: 0)
@@ -87,12 +104,14 @@ enum ProviderModels {
     /// not is what the catalogs say — see `fetch`, which fills the cache.
     static func catalogFacts(
         _ provider: AgentProvider,
+        storeID: String? = nil,
         credentials: OAuthCredentials,
         models: [String],
         dataRoot: LurosDataRoot? = nil,
     ) -> CatalogFacts {
         if let dataRoot { ModelCatalogIndex.use(dataRoot: dataRoot) }
         let started = DispatchTime.now().uptimeNanoseconds
+        let accountStoreID = storeID ?? provider.storeID
         let catalog = catalogKey(provider, credentials: credentials)
         var efforts: [String: [AgentReasoningEffort]] = [:]
         if let catalog {
@@ -114,15 +133,57 @@ enum ProviderModels {
             guard let entry = found[id] else { continue }
             capabilities[id] = entry.capabilities
         }
+        if provider == .antigravity,
+           let cached = AntigravityModelCache.shared.models(for: accountStoreID, dataRoot: dataRoot)
+        {
+            let byID = Dictionary(uniqueKeysWithValues: cached.map { ($0.id, $0) })
+            for id in models {
+                guard let live = byID[id] else { continue }
+                let liveEfforts = live.efforts.compactMap { AgentReasoningEffort(rawValue: $0) }
+                if !liveEfforts.isEmpty {
+                    efforts[id] = liveEfforts
+                } else if !live.reasoning {
+                    efforts[id] = nil
+                }
+                capabilities[id] = AgentModelCapabilities(
+                    contextWindow: live.contextWindow > 0 ? live.contextWindow : capabilities[id]?.contextWindow,
+                    maxTokens: live.maxTokens > 0 ? live.maxTokens : capabilities[id]?.maxTokens,
+                    acceptsImages: live.acceptsImages,
+                    reasoning: live.reasoning,
+                    catalogName: capabilities[id]?.catalogName ?? live.id,
+                    catalogTitle: live.name,
+                    catalogProvider: capabilities[id]?.catalogProvider ?? AntigravityModels.provider,
+                    source: capabilities[id]?.source ?? "catalog",
+                )
+            }
+        } else if provider == .antigravity {
+            for id in models {
+                guard let supplement = AntigravityCatalogSupplement.entry(for: id) else { continue }
+                let supplementEfforts = supplement.efforts.compactMap { AgentReasoningEffort(rawValue: $0) }
+                if !supplementEfforts.isEmpty {
+                    efforts[id] = supplementEfforts
+                }
+                capabilities[id] = AgentModelCapabilities(
+                    contextWindow: supplement.contextWindow,
+                    maxTokens: supplement.maxTokens,
+                    acceptsImages: supplement.acceptsImages,
+                    reasoning: supplement.reasoning,
+                    catalogName: capabilities[id]?.catalogName ?? supplement.id,
+                    catalogTitle: supplement.name,
+                    catalogProvider: capabilities[id]?.catalogProvider ?? AntigravityModels.provider,
+                    source: capabilities[id]?.source ?? "catalog",
+                )
+            }
+        }
         // A model the live config named keeps its own levels; one it did not
         // is what the catalogs above say.
-        let levels = efforts.merging(WorkBuddyEffortCache.shared.efforts(for: provider.storeID) ?? [:]) { _, live in live }
+        let levels = efforts.merging(WorkBuddyEffortCache.shared.efforts(for: accountStoreID) ?? [:]) { _, live in live }
         // Says in the device log how the catalogs read this account's models: a
         // model with no entry and a page that has not reloaded look the same on
         // screen, and this tells the two apart. The timing is the whole read:
         // the bundled rows and the batched lookup, never a credential.
         Logger(subsystem: "com.fluoxetine.luros", category: "ModelCatalog")
-            .notice("named \(capabilities.count, privacy: .public) of \(models.count, privacy: .public) \(provider.storeID, privacy: .public) models, key \(catalog ?? "-", privacy: .public), \(Int((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000), privacy: .public) ms")
+            .notice("named \(capabilities.count, privacy: .public) of \(models.count, privacy: .public) \(accountStoreID, privacy: .public) models, key \(catalog ?? "-", privacy: .public), \(Int((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000), privacy: .public) ms")
         return CatalogFacts(reasoningEfforts: levels, capabilities: capabilities)
     }
 
@@ -172,34 +233,66 @@ enum ProviderModels {
     /// nothing. A model that does not resolve is left out.
     static func automaticLimits(
         _ provider: AgentProvider,
+        storeID: String? = nil,
         credentials: OAuthCredentials,
         models: [String],
+        dataRoot: LurosDataRoot? = nil,
     ) async -> [String: AgentModelLimits] {
-        let manager = OAuthManager(source: DeliveredCredentialSource([provider.storeID: credentials]))
+        let resolvedStoreID = storeID ?? provider.storeID
+        let base = AccountIDs.base(of: resolvedStoreID)
+        let refreshers = KimiIdentity.refreshers(for: base)
+        let manager = OAuthManager(
+            source: DeliveredCredentialSource([resolvedStoreID: credentials]),
+            providers: base == resolvedStoreID ? refreshers : refreshers.map { AccountRefresher(base: $0, id: resolvedStoreID) },
+        )
         var limits: [String: AgentModelLimits] = [:]
         for model in models where limits[model] == nil && !model.isEmpty && model.count <= 256 {
             guard let resolved = try? await ProviderRegistration.resolve(
-                storeID: provider.storeID,
+                storeID: resolvedStoreID,
                 manager: manager,
                 modelOverride: model,
+                dataRoot: dataRoot,
             ) else { continue }
             limits[model] = AgentModelLimits.automatic(of: resolved.model)
         }
         return limits
     }
 
-    static func fetch(_ provider: AgentProvider, credentials: OAuthCredentials) async throws -> [String] {
+    static func fetch(
+        _ provider: AgentProvider,
+        storeID: String? = nil,
+        credentials: OAuthCredentials,
+        dataRoot: LurosDataRoot? = nil,
+    ) async throws -> [String] {
+        let accountStoreID = storeID ?? provider.storeID
+        if provider == .antigravity {
+            let payload = try await AntigravityLiveDiscovery.fetchAvailableModels(
+                credentials: credentials,
+                client: URLSessionHTTPClient.shared,
+            )
+            let parsed = AntigravityModelParser.parse(payload: payload)
+            guard !parsed.isEmpty else {
+                throw LurosError(.unavailable, "The provider did not return a model list.")
+            }
+            AntigravityModelCache.shared.store(
+                parsed,
+                for: accountStoreID,
+                projectID: AntigravityOAuth.projectId(credentials),
+                dataRoot: dataRoot,
+            )
+            return parsed.map(\.id)
+        }
         // Trae's roster and Raccoon's catalogue are the account's own, read
         // from its gate; kwwk's bundled rows are a seed for when the gate
         // does not answer. The token goes as it is stored; a session renews
         // its own.
         if let site = TraeSite.site(id: provider.storeID) {
             let live = try? await TraeModels.fetch(site: site, credentials: credentials)
-            return live?.map(\.id) ?? list(provider, credentials: credentials)
+            return live?.map(\.id) ?? list(provider, storeID: accountStoreID, credentials: credentials, dataRoot: dataRoot)
         }
         if provider == .raccoon {
             let live = try? await RaccoonModels.fetch(credentials: credentials)
-            return live?.map(\.id) ?? list(provider, credentials: credentials)
+            return live?.map(\.id) ?? list(provider, storeID: accountStoreID, credentials: credentials, dataRoot: dataRoot)
         }
         // WorkBuddy's plans answer their own model list, which is the one its
         // picker shows: the bundled rows are magpie's written-in picks and
@@ -221,14 +314,14 @@ enum ProviderModels {
                     levels[listing.model.id] = supportedThinkingLevels(listing.model)
                         .compactMap { AgentReasoningEffort(rawValue: $0.rawValue) }
                 }
-                WorkBuddyEffortCache.shared.store(levels, for: provider.storeID)
+                WorkBuddyEffortCache.shared.store(levels, for: accountStoreID)
                 return live.map(\.model.id)
             }
-            return list(provider, credentials: credentials)
+            return list(provider, storeID: accountStoreID, credentials: credentials, dataRoot: dataRoot)
         }
         guard usesAPIKey(provider, credentials: credentials),
               let request = modelRequest(provider, credentials: credentials)
-        else { return list(provider, credentials: credentials) }
+        else { return list(provider, storeID: accountStoreID, credentials: credentials, dataRoot: dataRoot) }
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let response = response as? HTTPURLResponse, response.statusCode == 200,

@@ -78,9 +78,10 @@ public extension LurosService {
     func agentRewritePrompt(
         text: String,
         provider: AgentProvider?,
+        accountID: String? = nil,
         model: String?,
     ) async throws -> AgentRewritePromptResponse {
-        try await send(AgentRewritePromptRequest(text: text, provider: provider, model: model))
+        try await send(AgentRewritePromptRequest(text: text, provider: provider, accountID: accountID, model: model))
     }
 
     /// The same turn with instructions of its own: a commit message is asked
@@ -88,12 +89,14 @@ public extension LurosService {
     func agentRewritePrompt(
         text: String,
         provider: AgentProvider?,
+        accountID: String? = nil,
         model: String?,
         instructions: String,
     ) async throws -> AgentRewritePromptResponse {
         try await send(AgentRewritePromptRequest(
             text: text,
             provider: provider,
+            accountID: accountID,
             model: model,
             instructions: instructions,
         ))

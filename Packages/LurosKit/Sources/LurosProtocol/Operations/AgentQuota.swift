@@ -64,6 +64,16 @@ public enum AgentQuotaStatus: String, Codable, Sendable, Equatable {
     case error
 }
 
+/// Result of a single quota query call, distinguishing fresh network updates
+/// from rate-limited or cached returns and failures.
+public enum AgentQuotaFetchOutcome: String, Codable, Sendable, Equatable {
+    case updated
+    case cached
+    case rateLimited
+    case failed
+    case unsupported
+}
+
 /// One currency or raw-unit balance pool.
 public struct AgentQuotaBalance: Codable, Sendable, Equatable, Hashable {
     public var id: String
@@ -222,6 +232,8 @@ public struct AgentQuotaSnapshot: Codable, Sendable, Equatable {
     public var cooldownUntil: Date?
     public var circuitBrokenUntil: Date?
     public var errorSummary: String?
+    /// Outcome of the request that produced this response (`updated`, `cached`, `rateLimited`, `failed`, `unsupported`).
+    public var outcome: AgentQuotaFetchOutcome?
 
     public init(
         poolID: String,
@@ -241,6 +253,7 @@ public struct AgentQuotaSnapshot: Codable, Sendable, Equatable {
         cooldownUntil: Date? = nil,
         circuitBrokenUntil: Date? = nil,
         errorSummary: String? = nil,
+        outcome: AgentQuotaFetchOutcome? = nil,
     ) {
         self.poolID = poolID
         self.provider = provider
@@ -259,6 +272,7 @@ public struct AgentQuotaSnapshot: Codable, Sendable, Equatable {
         self.cooldownUntil = cooldownUntil
         self.circuitBrokenUntil = circuitBrokenUntil
         self.errorSummary = errorSummary
+        self.outcome = outcome
     }
 }
 
@@ -279,6 +293,8 @@ public struct AgentProviderQuotaRequest: OperationRequest {
 
     /// Target provider, or nil to query all signed-in providers.
     public var provider: AgentProvider?
+    /// Target account store ID within `provider`, or nil to query all accounts of `provider`.
+    public var accountID: String?
     public var mode: AgentQuotaFetchMode
     /// True when the Settings view is currently in the foreground (5m/10m gate vs 1h background gate).
     public var foreground: Bool
@@ -287,11 +303,13 @@ public struct AgentProviderQuotaRequest: OperationRequest {
 
     public init(
         provider: AgentProvider? = nil,
+        accountID: String? = nil,
         mode: AgentQuotaFetchMode = .attentionGated,
         foreground: Bool = true,
         force: Bool = false,
     ) {
         self.provider = provider
+        self.accountID = accountID
         self.mode = mode
         self.foreground = foreground
         self.force = force
@@ -309,12 +327,14 @@ public struct AgentProviderQuotaResponse: Codable, Sendable, Equatable {
 public extension LurosService {
     func agentProviderQuota(
         provider: AgentProvider? = nil,
+        accountID: String? = nil,
         mode: AgentQuotaFetchMode = .attentionGated,
         foreground: Bool = true,
         force: Bool = false,
     ) async throws -> AgentProviderQuotaResponse {
         try await send(AgentProviderQuotaRequest(
             provider: provider,
+            accountID: accountID,
             mode: mode,
             foreground: foreground,
             force: force,

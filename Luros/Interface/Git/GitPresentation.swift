@@ -25,17 +25,41 @@ extension UIConfigurationTextAttributesTransformer {
 /// The platform's own material: Liquid Glass where the system has it, a
 /// thick material before that. The sheets and the controls in them sit on it.
 final class GitGlassBackground: UIVisualEffectView {
+    private var observer: NSObjectProtocol?
+
     init(cornerRadius: CGFloat? = nil) {
-        if #available(iOS 26.0, *) {
-            super.init(effect: UIGlassEffect(style: .regular))
-        } else {
-            super.init(effect: UIBlurEffect(style: .systemThickMaterial))
-        }
+        super.init(effect: nil)
         isUserInteractionEnabled = false
         if let cornerRadius {
             layer.cornerRadius = cornerRadius
             layer.cornerCurve = .continuous
             clipsToBounds = true
+        }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            self?.applySurfaceAppearance()
+        }
+        applySurfaceAppearance()
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    @objc private dynamic func applySurfaceAppearance() {
+        if UIAccessibility.isReduceTransparencyEnabled {
+            effect = nil
+            backgroundColor = .systemBackground
+        } else {
+            backgroundColor = .clear
+            if #available(iOS 26.0, *) {
+                effect = UIGlassEffect(style: .regular)
+            } else {
+                effect = UIBlurEffect(style: .systemThickMaterial)
+            }
         }
     }
 
@@ -61,7 +85,7 @@ enum GitGlassButton {
         configuration.image = GitIcon.image(symbol, pointSize: pointSize)
         configuration.cornerStyle = .capsule
         configuration.baseForegroundColor = GitTheme.onSurface
-        let button = UIButton(configuration: configuration)
+        let button = HitExpandedButton(configuration: configuration)
         button.accessibilityLabel = label
         button.snp.makeConstraints { make in make.size.equalTo(40) }
         return button

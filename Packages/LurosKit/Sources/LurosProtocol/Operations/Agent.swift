@@ -351,10 +351,14 @@ public extension AgentProvider {
 public struct AgentModelSelection: Codable, Sendable, Equatable, Hashable {
     public var provider: AgentProvider
     public var model: String
+    /// The account (`AgentAccountID`) the provider is read through; nil is
+    /// the provider's first.
+    public var accountID: String?
 
-    public init(provider: AgentProvider, model: String) {
+    public init(provider: AgentProvider, model: String, accountID: String? = nil) {
         self.provider = provider
         self.model = model
+        self.accountID = accountID
     }
 }
 
@@ -911,6 +915,9 @@ public struct AgentConfigureRequest: OperationRequest {
     public var sessionID: String
     public var provider: AgentProvider
     public var model: String
+    /// The account (`AgentAccountID`) the provider is read through; nil is
+    /// the provider's first.
+    public var accountID: String?
     public var reasoningEffort: AgentReasoningEffort?
     public var serviceTier: AgentServiceTier?
     public var modelParameters: AgentModelParameters?
@@ -919,6 +926,7 @@ public struct AgentConfigureRequest: OperationRequest {
         sessionID: String,
         provider: AgentProvider,
         model: String,
+        accountID: String? = nil,
         reasoningEffort: AgentReasoningEffort? = nil,
         serviceTier: AgentServiceTier? = nil,
         modelParameters: AgentModelParameters? = nil,
@@ -926,6 +934,7 @@ public struct AgentConfigureRequest: OperationRequest {
         self.sessionID = sessionID
         self.provider = provider
         self.model = model
+        self.accountID = accountID
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
         self.modelParameters = modelParameters

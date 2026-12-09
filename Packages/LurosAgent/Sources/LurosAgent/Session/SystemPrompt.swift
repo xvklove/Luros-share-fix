@@ -18,6 +18,7 @@ enum SystemPrompt {
         memory: String = "",
         environment: String = "",
         injected: String = "",
+        pluginPrompts: [String] = [],
     ) -> String {
         // The text is Prompts/*.md, compiled in as SystemPromptText by
         // Scripts/embed-prompts.py; the order here is the prompt's.
@@ -68,6 +69,12 @@ enum SystemPrompt {
         }
         if !memory.isEmpty {
             sections.append(memory)
+        }
+        let nonEmptyPlugins = pluginPrompts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !nonEmptyPlugins.isEmpty {
+            sections.append("# Active plugin instructions\n" + nonEmptyPlugins.joined(separator: "\n\n"))
         }
         return sections.joined(separator: "\n\n")
     }

@@ -157,7 +157,7 @@ final class ProviderLoginController: UIViewController {
         isEditingConfiguration = account.signedIn && account.isAPIKeyAccount
         method = account.isAPIKeyAccount ? .apiKey : account.method
         super.init(nibName: nil, bundle: nil)
-        title = account.provider.displayName
+        title = AccountNames.title(for: account)
     }
 
     @available(*, unavailable)
@@ -363,7 +363,9 @@ final class ProviderLoginController: UIViewController {
             defer { submitting = false; updatePrimary() }
             do {
                 let accounts = try await LurosService.app.agentAccountList().accounts
-                guard let account = accounts.first(where: { $0.provider == self.provider && $0.signedIn }),
+                guard let account = accounts.first(where: {
+                    AccountNames.matching($0, provider: self.provider, storeID: self.accountID) && $0.signedIn
+                }),
                       let navigation = navigationController, navigation.presentingViewController != nil
                 else { return }
                 let page = ModelActivationController(account: account)
